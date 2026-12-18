@@ -29,6 +29,7 @@ data class SharedVerificationState(
   val isOverlayRunning: Boolean = false,
   val isAccessibilityEnabled: Boolean = false,
   val lastTopFields: LicenseFields? = null,
+  val lastBottomDirectFields: LicenseFields? = null,
   val lastTopRawQr: String? = null,
   val lastTopSourceType: String? = null,
   val lastTopExpired: Boolean = false,
@@ -39,6 +40,7 @@ data class SharedVerificationState(
   val pendingSharedText: String? = null,
   val pendingSharedNonce: Long = 0L,
   val lastOverlayStatus: String? = null,
+  val resetNonce: Long = 0L,
 )
 
 /**
@@ -82,6 +84,7 @@ object LicenseExtractionHub {
     _state.update {
       it.copy(
         lastTopFields = fields,
+        lastBottomDirectFields = null,
         lastTopRawQr = rawQr,
         lastTopSourceType = sourceType,
         lastTopExpired = isExpired,
@@ -92,6 +95,24 @@ object LicenseExtractionHub {
     }
     if (isExpired) {
       _flashEvents.tryEmit(OverlayFlashEvent(OverlayFlashTarget.TOP, isErrorRed = true))
+    }
+  }
+
+  fun recordBottomDirectExtraction(
+    fields: LicenseFields,
+    sourceType: String,
+    isExpired: Boolean,
+  ) {
+    _state.update {
+      it.copy(
+        lastBottomDirectFields = fields,
+        lastTopSourceType = sourceType,
+        lastComparison = null,
+        bottomButtonRedPinned = isExpired,
+      )
+    }
+    if (isExpired) {
+      _flashEvents.tryEmit(OverlayFlashEvent(OverlayFlashTarget.BOTTOM, isErrorRed = true))
     }
   }
 
@@ -113,6 +134,23 @@ object LicenseExtractionHub {
       it.copy(
         lastComparison = null,
         bottomButtonRedPinned = false,
+      )
+    }
+  }
+
+  fun resetVerificationState() {
+    _state.update {
+      it.copy(
+        lastTopFields = null,
+        lastBottomDirectFields = null,
+        lastTopRawQr = null,
+        lastTopSourceType = null,
+        lastTopExpired = false,
+        lastComparison = null,
+        topButtonRedPinned = false,
+        bottomButtonRedPinned = false,
+        lastOverlayStatus = null,
+        resetNonce = System.currentTimeMillis(),
       )
     }
   }

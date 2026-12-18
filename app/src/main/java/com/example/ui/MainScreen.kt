@@ -364,6 +364,7 @@ fun MainScreen(
             }
           },
           onOpenCompare = { viewModel.openCompareSheet() },
+          onResetState = { viewModel.resetVerificationState() },
         )
 
         uiState.comparisonResult?.let { comparison ->

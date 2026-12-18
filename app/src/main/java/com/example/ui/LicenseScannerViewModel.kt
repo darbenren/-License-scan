@@ -116,21 +116,41 @@ class LicenseScannerViewModel(
     }
     // Keep MainScreen synchronized with FloatingOverlayService and ACTION_SEND share intents
     viewModelScope.launch {
+      var lastResetNonce = LicenseExtractionHub.state.value.resetNonce
       LicenseExtractionHub.state.collect { hub ->
+        if (hub.resetNonce != lastResetNonce) {
+          lastResetNonce = hub.resetNonce
+          stopClipboardCycle()
+          _uiState.update { current ->
+            current.copy(
+              fields = LicenseFields(),
+              rawQrContent = null,
+              sourceType = null,
+              hasResult = false,
+              comparisonResult = null,
+              overlayStatus = null,
+              warningBanner = null,
+              dialogMessage = null,
+              isOverlayRunning = hub.isOverlayRunning,
+            )
+          }
+          return@collect
+        }
         _uiState.update { current ->
-          val shouldSyncTop =
-            hub.lastTopFields != null &&
-              hub.lastTopFields.hasAnyData &&
-              (hub.lastTopFields != current.fields ||
+          val hubFields = hub.lastTopFields ?: hub.lastBottomDirectFields
+          val shouldSyncFields =
+            hubFields != null &&
+              hubFields.hasAnyData &&
+              (hubFields != current.fields ||
                 hub.lastTopRawQr != current.rawQrContent)
           current.copy(
             isOverlayRunning = hub.isOverlayRunning,
             overlayStatus = hub.lastOverlayStatus,
             comparisonResult = hub.lastComparison,
-            fields = if (shouldSyncTop) hub.lastTopFields else current.fields,
-            rawQrContent = if (shouldSyncTop) hub.lastTopRawQr else current.rawQrContent,
-            sourceType = if (shouldSyncTop) hub.lastTopSourceType else current.sourceType,
-            hasResult = if (shouldSyncTop) true else current.hasResult,
+            fields = if (shouldSyncFields) hubFields else current.fields,
+            rawQrContent = if (shouldSyncFields) hub.lastTopRawQr else current.rawQrContent,
+            sourceType = if (shouldSyncFields) hub.lastTopSourceType else current.sourceType,
+            hasResult = if (shouldSyncFields) true else current.hasResult,
           )
         }
         if (hub.pendingOpenCompareNonce > 0L) {
@@ -464,6 +484,11 @@ class LicenseScannerViewModel(
 
   fun clearComparison() {
     LicenseExtractionHub.clearComparison()
+  }
+
+  fun resetVerificationState() {
+    LicenseExtractionHub.resetVerificationState()
+    _events.tryEmit(ScannerEvent.ShowToast("已清除上下按钮状态"))
   }
 
   fun compareWithInput(rawInput: String) {

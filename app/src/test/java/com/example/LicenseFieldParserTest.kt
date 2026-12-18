@@ -367,4 +367,35 @@ class LicenseFieldParserTest {
       fields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
     )
   }
+
+  @Test
+  fun `qichacha mini program noise tokens and business term fallback extract cleanly`() {
+    val lines =
+      listOf(
+        "企业名称",
+        "复制",
+        "深圳企查查示例科技有限公司",
+        "统一社会信用代码",
+        "复制",
+        "91440300MA5ZZZZZZZ",
+        "执行事务合伙人",
+        "赵七",
+        "营业期限",
+        "2020-01-01至2025-01-01",
+        "注册地址",
+        "展开",
+        "深圳市福田区示例大厦8楼",
+      )
+
+    val fields = parser.extractFromLinesAndPairs(lines, emptyList())
+    assertEquals("深圳企查查示例科技有限公司", fields.companyName)
+    assertEquals("91440300MA5ZZZZZZZ", fields.creditCode)
+    assertEquals("赵七", fields.legalPerson)
+    assertEquals("深圳市福田区示例大厦8楼", fields.businessPlace)
+    assertEquals("2020-01-01至2025-01-01", fields.expiryDate)
+    assertEquals(
+      ExpiryCheckStatus.Expired(LocalDate.of(2025, 1, 1)),
+      fields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
+    )
+  }
 }

@@ -343,15 +343,25 @@ class FloatingOverlayService : Service() {
         bgColor = COLOR_BOTTOM_BG,
         contentDesc = getString(R.string.cd_overlay_bottom),
       )
+    val resetBtn =
+      createCapsuleButton(
+        iconRes = R.drawable.ic_overlay_reset,
+        label = getString(R.string.overlay_btn_reset),
+        bgColor = COLOR_RESET_BG,
+        contentDesc = getString(R.string.cd_overlay_reset),
+      )
 
     val spacer1 = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(1), dp(6)) }
     val spacer2 = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(1), dp(6)) }
+    val spacer3 = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(1), dp(6)) }
 
     container.addView(topBtn)
     container.addView(spacer1)
     container.addView(midBtn)
     container.addView(spacer2)
     container.addView(botBtn)
+    container.addView(spacer3)
+    container.addView(resetBtn)
 
     val params =
       WindowManager.LayoutParams(
@@ -370,6 +380,7 @@ class FloatingOverlayService : Service() {
     attachDraggableTouchListener(container, topBtn) { onTopButtonClick() }
     attachDraggableTouchListener(container, midBtn) { onMiddleButtonClick() }
     attachDraggableTouchListener(container, botBtn) { onBottomButtonClick() }
+    attachDraggableTouchListener(container, resetBtn) { onResetButtonClick() }
 
     overlayRoot = container
     topButton = topBtn
@@ -649,12 +660,6 @@ class FloatingOverlayService : Service() {
   private fun onBottomButtonClick() {
     if (isComparing) return
 
-    val topFields = LicenseExtractionHub.state.value.lastTopFields
-    if (topFields == null || !topFields.hasAnyData) {
-      showToast("请先点击上按钮扫码提取基准内容")
-      return
-    }
-
     val service = ScreenTextAccessibilityService.getInstance()
     if (service == null) {
       showToast("请先开启“证照扫码”无障碍服务以读取当前屏幕界面")
@@ -666,8 +671,14 @@ class FloatingOverlayService : Service() {
       return
     }
 
+    val topFields = LicenseExtractionHub.state.value.lastTopFields?.takeIf { it.hasAnyData }
+    val shouldCompare = topFields != null
+
     isComparing = true
-    LicenseExtractionHub.setOverlayStatus("正在读取当前屏幕界面文字并核验…")
+    LicenseExtractionHub.setOverlayStatus(
+      if (shouldCompare) "正在读取当前屏幕界面文字并核验…"
+      else "正在读取当前屏幕界面文字并提取复制…"
+    )
     serviceScope.launch {
       try {
         val output = service.extractCurrentScreenFields()
@@ -679,14 +690,56 @@ class FloatingOverlayService : Service() {
 
         val bottomFields = output.fields
         if (!bottomFields.hasAnyData) {
-          showToast("当前界面未提取到证照字段或有效日期")
-          LicenseExtractionHub.setOverlayStatus("下按钮：当前界面未提取到目标字段")
+          val msg =
+            when {
+              output.rawLineCount == 0 && output.windowPackage == "com.tencent.mm" ->
+                "未从微信读取到文字节点（该小程序可能未向系统开放无障碍文字树），建议复制内容后用“网页/文本对比”"
+              output.rawLineCount == 0 ->
+                "当前界面未开放任何可读取文字节点（${output.windowPackage.ifBlank { "未知应用" }}）"
+              else ->
+                "已读到 ${output.rawLineCount} 条文字，但未匹配到证照字段"
+            }
+          val statusMsg =
+            if (output.rawLineCount > 0 && output.samplePreview.isNotBlank()) {
+              "$msg · 预览：${output.samplePreview}"
+            } else {
+              msg
+            }
+          showToast(msg)
+          LicenseExtractionHub.setOverlayStatus(statusMsg)
           return@launch
         }
 
         val sourceDesc =
           if (output.scrollSteps > 0) "屏幕界面节点（含下拉 ${output.scrollSteps} 屏）"
           else "屏幕界面节点"
+
+        if (!shouldCompare) {
+          val isExpired = bottomFields.checkExpiryStatus() is ExpiryCheckStatus.Expired
+          LicenseExtractionHub.recordBottomDirectExtraction(
+            fields = bottomFields,
+            sourceType = sourceDesc,
+            isExpired = isExpired,
+          )
+          val copyPairs =
+            bottomFields.orderedItems().filter { !it.isBlank }.map { it.label to it.value }
+          if (isExpired) {
+            showToast("有效日期已过期！正在复制 ${copyPairs.size} 项字段")
+          } else if (copyPairs.isNotEmpty()) {
+            showToast("已提取，正在自动复制 ${copyPairs.size} 项字段")
+          } else {
+            showToast("已提取有效日期（未过期，无需复制）")
+          }
+          if (copyPairs.isNotEmpty()) {
+            LicenseExtractionHub.copyPairsSequentially(this@FloatingOverlayService, copyPairs)
+            showToast("已完成 ${copyPairs.size} 项字段自动复制")
+          }
+          LicenseExtractionHub.setOverlayStatus(
+            if (isExpired) "下按钮直接提取：有效日期已过期" else "下按钮直接提取：已完成复制"
+          )
+          return@launch
+        }
+
         val comparison = LicenseFieldComparator.compare(topFields, bottomFields, sourceDesc)
         LicenseExtractionHub.recordComparison(comparison)
 
@@ -711,6 +764,15 @@ class FloatingOverlayService : Service() {
         isComparing = false
       }
     }
+  }
+
+  private fun onResetButtonClick() {
+    topFlashJob?.cancel()
+    bottomFlashJob?.cancel()
+    topButton?.background = buildButtonDrawable(COLOR_TOP_BG, Color.TRANSPARENT, 0f)
+    bottomButton?.background = buildButtonDrawable(COLOR_BOTTOM_BG, Color.TRANSPARENT, 0f)
+    LicenseExtractionHub.resetVerificationState()
+    showToast("已清除上下按钮状态")
   }
 
   private fun flashButtonRed(button: LinearLayout?, isTop: Boolean) {
@@ -790,6 +852,7 @@ class FloatingOverlayService : Service() {
     private val COLOR_TOP_BG = Color.parseColor("#0F4C81")
     private val COLOR_MID_BG = Color.parseColor("#2E3A4E")
     private val COLOR_BOTTOM_BG = Color.parseColor("#00796B")
+    private val COLOR_RESET_BG = Color.parseColor("#455A64")
     private val COLOR_RED_BRIGHT = Color.parseColor("#FF1744")
     private val COLOR_RED_PINNED = Color.parseColor("#C62828")
 

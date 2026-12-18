@@ -72,6 +72,7 @@ fun FloatingOverlayControlCard(
   onToggleOverlay: () -> Unit,
   onEnableAccessibility: () -> Unit,
   onOpenCompare: () -> Unit,
+  onResetState: () -> Unit,
 ) {
   Card(
     modifier = Modifier.fillMaxWidth().testTag("floating_overlay_card"),
@@ -260,6 +261,18 @@ fun FloatingOverlayControlCard(
             style = MaterialTheme.typography.labelLarge,
           )
         }
+      }
+
+      TextButton(
+        onClick = onResetState,
+        enabled = hasBaselineFields || !overlayStatus.isNullOrBlank(),
+        modifier =
+          Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("reset_overlay_state_button"),
+      ) {
+        Text(
+          text = stringResource(R.string.action_reset_overlay_state),
+          style = MaterialTheme.typography.labelLarge,
+        )
       }
     }
   }

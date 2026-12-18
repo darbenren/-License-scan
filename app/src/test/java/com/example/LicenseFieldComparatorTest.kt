@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.LicenseExtractionHub
 import com.example.model.LicenseFieldComparator
 import com.example.model.LicenseFields
 import org.junit.Assert.assertEquals
@@ -81,5 +82,34 @@ class LicenseFieldComparatorTest {
 
     val result = LicenseFieldComparator.compare(top, bottom)
     assertTrue(result.isConsistent)
+  }
+
+  @Test
+  fun `resetVerificationState clears top, bottom, comparison, and red pinned flags`() {
+    val fields = LicenseFields(companyName = "示例企业", expiryDate = "2020-01-01")
+    LicenseExtractionHub.recordTopExtraction(
+      fields = fields,
+      rawQr = "https://example.com",
+      sourceType = "浮窗网页提取",
+      isExpired = true,
+    )
+    LicenseExtractionHub.recordComparison(
+      LicenseFieldComparator.compare(fields, LicenseFields(companyName = "另一家企业"))
+    )
+    LicenseExtractionHub.setOverlayStatus("测试状态")
+
+    assertTrue(LicenseExtractionHub.state.value.topButtonRedPinned)
+    assertTrue(LicenseExtractionHub.state.value.bottomButtonRedPinned)
+
+    LicenseExtractionHub.resetVerificationState()
+    val after = LicenseExtractionHub.state.value
+    assertEquals(null, after.lastTopFields)
+    assertEquals(null, after.lastBottomDirectFields)
+    assertEquals(null, after.lastTopRawQr)
+    assertEquals(null, after.lastComparison)
+    assertEquals(null, after.lastOverlayStatus)
+    assertFalse(after.topButtonRedPinned)
+    assertFalse(after.bottomButtonRedPinned)
+    assertTrue(after.resetNonce > 0L)
   }
 }

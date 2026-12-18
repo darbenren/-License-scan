@@ -173,6 +173,27 @@ class LicenseFieldParser(
         result = result.mergeMissingFrom(extractFromPlainText(joined))
       }
     }
+    // Lower-priority fallback for pages like 企查查 工商信息 that expose 营业期限/经营期限 instead of 有效期
+    if (result.expiryDate.isBlank()) {
+      for ((key, value) in pairs) {
+        if (isBusinessTermKey(key)) {
+          result = result.withExpiryIfBlank(value)
+          if (result.expiryDate.isNotBlank()) break
+        }
+      }
+      if (result.expiryDate.isBlank()) {
+        for (i in lines.indices) {
+          val cleaned = lines[i].trimEnd(':', '：', '=', ' ', '\t')
+          if (isBusinessTermKey(cleaned)) {
+            val value = findNextValueLine(lines, i + 1)
+            if (value != null) {
+              result = result.withExpiryIfBlank(value)
+              break
+            }
+          }
+        }
+      }
+    }
     return result
   }
 
@@ -335,18 +356,16 @@ class LicenseFieldParser(
       }
     }
 
-    // 2. Two-line label/value parsing common on mobile H5 license webpages (label on line i, value on line i+1)
+    // 2. Two-line label/value parsing common on mobile H5 webpages & Mini Programs
+    //    (skips inline UI action tokens like "复制", "展开", "查看", "地图" between label and value)
     if ((!result.isAllExtracted || result.expiryDate.isBlank()) && nonEmptyLines.size >= 2) {
       for (i in 0 until nonEmptyLines.size - 1) {
-        val line = nonEmptyLines[i]
-        val nextLine = nonEmptyLines[i + 1]
-        val cleanedLabel = line.trimEnd(':', '：', '=', ' ', '\t')
+        val cleanedLabel = nonEmptyLines[i].trimEnd(':', '：', '=', ' ', '\t')
         val isKnownLabel = matchFieldType(cleanedLabel) != null || isExpiryKey(cleanedLabel)
         if (!isKnownLabel) continue
-        val nextCleaned = nextLine.trimEnd(':', '：', '=', ' ', '\t')
-        val nextIsAnotherLabel = matchFieldType(nextCleaned) != null || isExpiryKey(nextCleaned)
-        if (!nextIsAnotherLabel && nextLine.isNotBlank()) {
-          result = result.applyKeyValue(cleanedLabel, nextLine)
+        val valueLine = findNextValueLine(nonEmptyLines, i + 1)
+        if (!valueLine.isNullOrBlank()) {
+          result = result.applyKeyValue(cleanedLabel, valueLine)
         }
       }
     }
@@ -384,10 +403,10 @@ class LicenseFieldParser(
         for (label in expiryLabels) {
           val pattern =
             Regex(
-              """$label\s*[:：=]\s*([^\n\r;；]+?)(?=\s+(?:$stopPattern)\s*[:：=]|[\n\r;；]|$)"""
+              """$label\s*[:：=]?\s*([^\n\r;；]+?)(?=\s+(?:$stopPattern)\s*[:：=]?|[\n\r;；]|$)"""
             )
           val value = pattern.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-          if (value.isNotEmpty()) {
+          if (value.isNotEmpty() && !isUiNoiseToken(value)) {
             result = result.withExpiryIfBlank(value)
             break
           }
@@ -606,6 +625,7 @@ class LicenseFieldParser(
           "法人代表",
           "法人姓名",
           "法人",
+          "执行事务合伙人",
           "负责人",
           "主要负责人",
           "单位负责人",
@@ -630,6 +650,9 @@ class LicenseFieldParser(
           "许可证编号",
           "许可证号",
           "许可编号",
+          "许可文件编号",
+          "证书编号",
+          "决定书文号",
           "证件编号",
           "编号",
           "licenseno",
@@ -722,6 +745,37 @@ class LicenseFieldParser(
       normalized.contains("有效截止")
   }
 
+  private fun isBusinessTermKey(rawKey: String): Boolean {
+    val normalized =
+      rawKey
+        .replace(Regex("""[\s:：=*_\-()（）]+"""), "")
+        .lowercase()
+    return normalized == "营业期限" || normalized == "经营期限"
+  }
+
+  private fun findNextValueLine(lines: List<String>, startIndex: Int): String? {
+    val limit = (startIndex + 3).coerceAtMost(lines.size)
+    for (j in startIndex until limit) {
+      val candidate = lines[j].trim()
+      if (candidate.isEmpty()) continue
+      if (isUiNoiseToken(candidate)) continue
+      val candidateLabel = candidate.trimEnd(':', '：', '=', ' ', '\t')
+      if (matchFieldType(candidateLabel) != null ||
+        isExpiryKey(candidateLabel) ||
+        isBusinessTermKey(candidateLabel)
+      ) {
+        return null
+      }
+      return candidate
+    }
+    return null
+  }
+
+  private fun isUiNoiseToken(text: String): Boolean {
+    val compact = text.replace(Regex("""[\s:：=*_]+"""), "")
+    return compact in UI_NOISE_TOKENS
+  }
+
   private fun LicenseFields.applyKeyValue(key: String, value: String): LicenseFields {
     if (isExpiryKey(key)) {
       return withExpiryIfBlank(value)
@@ -750,6 +804,29 @@ class LicenseFieldParser(
   }
 
   companion object {
+    private val UI_NOISE_TOKENS =
+      setOf(
+        "复制",
+        "复制代码",
+        "复制地址",
+        "点击复制",
+        "已复制",
+        "查看",
+        "展开",
+        "收起",
+        "详情",
+        "更多",
+        "附近",
+        "地图",
+        "导航",
+        "纠错",
+        "对比",
+        "收藏",
+        ">",
+        ">>",
+        "›",
+      )
+
     fun defaultHttpClient(): OkHttpClient =
       OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
