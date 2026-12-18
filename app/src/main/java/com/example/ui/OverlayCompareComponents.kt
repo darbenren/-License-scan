@@ -65,10 +65,12 @@ import com.example.model.LicenseComparisonResult
 @Composable
 fun FloatingOverlayControlCard(
   isOverlayRunning: Boolean,
+  isAccessibilityEnabled: Boolean,
   isComparing: Boolean,
   overlayStatus: String?,
   hasBaselineFields: Boolean,
   onToggleOverlay: () -> Unit,
+  onEnableAccessibility: () -> Unit,
   onOpenCompare: () -> Unit,
 ) {
   Card(
@@ -149,6 +151,51 @@ fun FloatingOverlayControlCard(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(
+            imageVector =
+              if (isAccessibilityEnabled) Icons.Filled.CheckCircle
+              else Icons.Filled.ErrorOutline,
+            contentDescription = null,
+            tint =
+              if (isAccessibilityEnabled) MaterialTheme.colorScheme.secondary
+              else MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text =
+              stringResource(
+                if (isAccessibilityEnabled) R.string.overlay_accessibility_enabled
+                else R.string.overlay_accessibility_disabled
+              ),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Medium,
+          )
+        }
+        if (!isAccessibilityEnabled) {
+          TextButton(
+            onClick = onEnableAccessibility,
+            modifier =
+              Modifier.heightIn(min = 48.dp).testTag("enable_accessibility_button"),
+          ) {
+            Text(
+              text = stringResource(R.string.action_enable_accessibility),
+              style = MaterialTheme.typography.labelMedium,
+            )
+          }
+        }
+      }
 
       if (!overlayStatus.isNullOrBlank()) {
         Text(

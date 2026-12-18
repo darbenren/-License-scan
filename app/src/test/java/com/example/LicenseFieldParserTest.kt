@@ -331,4 +331,40 @@ class LicenseFieldParserTest {
       compositeFields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
     )
   }
+
+  @Test
+  fun `extractFromLinesAndPairs extracts screen UI tree text and expiry date`() {
+    val lines =
+      listOf(
+        "食品经营许可证详情",
+        "经营者名称",
+        "上海示范快餐店",
+        "负责人",
+        "王六",
+        "有效期",
+        "2022-01-01至2024-12-31",
+        "住所",
+        "不应提取的住所",
+        "生产地址",
+        "上海市徐汇区测试路99号",
+      )
+    val pairs =
+      listOf(
+        "统一社会信用代码" to "91310104MA12345678",
+        "许可证编号" to "JY23101040009999",
+      )
+
+    val fields = parser.extractFromLinesAndPairs(lines, pairs)
+    assertTrue(fields.isAllExtracted)
+    assertEquals("上海示范快餐店", fields.companyName)
+    assertEquals("91310104MA12345678", fields.creditCode)
+    assertEquals("王六", fields.legalPerson)
+    assertEquals("JY23101040009999", fields.licenseNo)
+    assertEquals("上海市徐汇区测试路99号", fields.businessPlace)
+    assertEquals("2022-01-01至2024-12-31", fields.expiryDate)
+    assertEquals(
+      ExpiryCheckStatus.Expired(LocalDate.of(2024, 12, 31)),
+      fields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
+    )
+  }
 }

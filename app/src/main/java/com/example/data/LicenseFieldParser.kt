@@ -154,6 +154,28 @@ class LicenseFieldParser(
     return result to pageText
   }
 
+  /**
+   * Extracts license fields and expiryDate directly from accessibility node lines and
+   * adjacent label/value pairs (reusing the same rules as webpage snapshot extraction).
+   */
+  internal fun extractFromLinesAndPairs(
+    lines: List<String>,
+    pairs: List<Pair<String, String>>,
+  ): LicenseFields {
+    var result = LicenseFields()
+    for ((key, value) in pairs) {
+      result = result.applyKeyValue(key, value)
+    }
+    if (!result.isAllExtracted || result.expiryDate.isBlank()) {
+      val joined = lines.joinToString("\n")
+      if (joined.isNotBlank()) {
+        result = result.mergeMissingFrom(extractFromJsonText(joined))
+        result = result.mergeMissingFrom(extractFromPlainText(joined))
+      }
+    }
+    return result
+  }
+
   internal fun extractFromUrlQuery(url: String): LicenseFields = parseUrlQueryParams(url)
 
   internal fun extractFromResponseBody(body: String): LicenseFields {

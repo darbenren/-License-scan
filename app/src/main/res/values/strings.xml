@@ -99,4 +99,10 @@
     <string name="compare_consistent_desc">对比内容与上按钮提取结果一致，未执行复制。</string>
     <string name="compare_diff_title">发现 %1$d 项不一致</string>
     <string name="compare_diff_copied_hint">已将不同的可复制字段写入剪贴板（有效日期仅核验不复制）。</string>
+
+    <string name="accessibility_service_label">证照扫码屏幕读取</string>
+    <string name="accessibility_service_description">仅在点击悬浮窗下按钮时，读取当前打开界面的证照字段和有效日期文字（含网页下拉内容）并与扫码结果对比。</string>
+    <string name="overlay_accessibility_enabled">屏幕读取服务：已开启</string>
+    <string name="overlay_accessibility_disabled">屏幕读取服务：未开启（下按钮需要）</string>
+    <string name="action_enable_accessibility">开启服务</string>
 </resources>

@@ -95,6 +95,7 @@ import com.example.R
 import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldItem
 import com.example.overlay.FloatingOverlayService
+import com.example.overlay.ScreenTextAccessibilityService
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,16 +112,20 @@ fun MainScreen(
         PackageManager.PERMISSION_GRANTED
     )
   }
+  var isAccessibilityEnabled by remember {
+    mutableStateOf(ScreenTextAccessibilityService.isServiceEnabled(context))
+  }
   var showPermissionRationaleDialog by remember { mutableStateOf(false) }
   var showRawQr by remember { mutableStateOf(false) }
 
-  // Refresh camera permission status when returning from system settings
+  // Refresh camera permission and accessibility service status when returning from system settings
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         hasCameraPermission =
           ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
+        isAccessibilityEnabled = ScreenTextAccessibilityService.isServiceEnabled(context)
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -348,10 +353,16 @@ fun MainScreen(
 
         FloatingOverlayControlCard(
           isOverlayRunning = uiState.isOverlayRunning,
+          isAccessibilityEnabled = isAccessibilityEnabled,
           isComparing = uiState.isComparing,
           overlayStatus = uiState.overlayStatus,
           hasBaselineFields = uiState.hasResult,
           onToggleOverlay = onToggleOverlayClick,
+          onEnableAccessibility = {
+            runCatching {
+              context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+          },
           onOpenCompare = { viewModel.openCompareSheet() },
         )
 

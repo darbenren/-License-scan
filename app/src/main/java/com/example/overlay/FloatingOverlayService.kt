@@ -48,6 +48,7 @@ import com.example.data.ParseResult
 import com.example.data.QrCodeScanner
 import com.example.data.WebExtractResult
 import com.example.model.ExpiryCheckStatus
+import com.example.model.LicenseFieldComparator
 import com.example.model.LicenseFields
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -61,16 +62,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Creator Program-compliant 3-button floating overlay powered by SYSTEM_ALERT_WINDOW and
- * MediaProjection (no AccessibilityService / BIND_ACCESSIBILITY_SERVICE).
+ * 3-button floating overlay powered by SYSTEM_ALERT_WINDOW, MediaProjection, and
+ * ScreenTextAccessibilityService (enabled by explicit user confirmation).
  *
  * - Top button (上): captures current screen frame, scans QR code offline, loads webpage in
  *   background, extracts 5 copyable fields + expiry date, auto-copies fields sequentially,
  *   and flashes red if expiry date is expired.
  * - Middle button (中): opens / brings MainActivity to foreground.
- * - Bottom button (下): launches ClipboardCompareActivity to extract & compare copied webpage
- *   URL/text (full DOM including dropdowns) against the top button result, or opens the in-app
- *   webpage verifier when no external URL/text is on the clipboard.
+ * - Bottom button (下): directly reads the currently opened screen's UI node tree (including
+ *   WebView nodes and scrollable content) via ScreenTextAccessibilityService, extracts the
+ *   5 copyable fields + expiry date, compares against the top button result, copies differing
+ *   copyable fields once, and flashes red when inconsistent.
  */
 class FloatingOverlayService : Service() {
 
@@ -98,6 +100,7 @@ class FloatingOverlayService : Service() {
   private var topFlashJob: Job? = null
   private var bottomFlashJob: Job? = null
   private var isScanning = false
+  private var isComparing = false
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -644,14 +647,70 @@ class FloatingOverlayService : Service() {
   }
 
   private fun onBottomButtonClick() {
-    // Compliant alternative without AccessibilityService:
-    // Use a transparent foreground trampoline to read clipboard URL/text (Android 10+ requirement)
-    // and extract full webpage DOM including dropdowns, or open the in-app webpage verifier.
-    val intent =
-      Intent(this, ClipboardCompareActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+    if (isComparing) return
+
+    val topFields = LicenseExtractionHub.state.value.lastTopFields
+    if (topFields == null || !topFields.hasAnyData) {
+      showToast("请先点击上按钮扫码提取基准内容")
+      return
+    }
+
+    val service = ScreenTextAccessibilityService.getInstance()
+    if (service == null) {
+      showToast("请先开启“证照扫码”无障碍服务以读取当前屏幕界面")
+      val settingsIntent =
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+      runCatching { startActivity(settingsIntent) }
+      return
+    }
+
+    isComparing = true
+    LicenseExtractionHub.setOverlayStatus("正在读取当前屏幕界面文字并核验…")
+    serviceScope.launch {
+      try {
+        val output = service.extractCurrentScreenFields()
+        if (!output.hasWindow) {
+          showToast("未检测到可读取的外部界面")
+          LicenseExtractionHub.setOverlayStatus("未检测到可读取的外部界面")
+          return@launch
+        }
+
+        val bottomFields = output.fields
+        if (!bottomFields.hasAnyData) {
+          showToast("当前界面未提取到证照字段或有效日期")
+          LicenseExtractionHub.setOverlayStatus("下按钮：当前界面未提取到目标字段")
+          return@launch
+        }
+
+        val sourceDesc =
+          if (output.scrollSteps > 0) "屏幕界面节点（含下拉 ${output.scrollSteps} 屏）"
+          else "屏幕界面节点"
+        val comparison = LicenseFieldComparator.compare(topFields, bottomFields, sourceDesc)
+        LicenseExtractionHub.recordComparison(comparison)
+
+        if (comparison.isConsistent) {
+          showToast("核验一致，未执行复制")
+          LicenseExtractionHub.setOverlayStatus("下按钮：核验一致")
+        } else {
+          val copyPairs = comparison.copyableDiffs.map { it.label to it.bottomValue }
+          if (copyPairs.isNotEmpty()) {
+            showToast("发现 ${comparison.diffs.size} 项不一致，正在复制不同项")
+            LicenseExtractionHub.copyPairsSequentially(this@FloatingOverlayService, copyPairs)
+            showToast("已将 ${copyPairs.size} 项不同字段复制到剪贴板")
+          } else {
+            showToast("发现有效日期不一致（仅核验不复制）")
+          }
+          LicenseExtractionHub.setOverlayStatus("下按钮：发现 ${comparison.diffs.size} 项不一致")
+        }
+      } catch (e: Exception) {
+        showToast("读取当前界面失败，请重试")
+        LicenseExtractionHub.setOverlayStatus("下按钮读取失败：${e.message ?: "未知错误"}")
+      } finally {
+        isComparing = false
       }
-    startActivity(intent)
+    }
   }
 
   private fun flashButtonRed(button: LinearLayout?, isTop: Boolean) {

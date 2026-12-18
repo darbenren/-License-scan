@@ -27,6 +27,7 @@ data class OverlayFlashEvent(
 
 data class SharedVerificationState(
   val isOverlayRunning: Boolean = false,
+  val isAccessibilityEnabled: Boolean = false,
   val lastTopFields: LicenseFields? = null,
   val lastTopRawQr: String? = null,
   val lastTopSourceType: String? = null,
@@ -62,6 +63,10 @@ object LicenseExtractionHub {
         lastOverlayStatus = if (!running) null else it.lastOverlayStatus,
       )
     }
+  }
+
+  fun setAccessibilityEnabled(enabled: Boolean) {
+    _state.update { it.copy(isAccessibilityEnabled = enabled) }
   }
 
   fun setOverlayStatus(status: String?) {
