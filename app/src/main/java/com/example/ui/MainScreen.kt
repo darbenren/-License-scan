@@ -1,11 +1,8 @@
 package com.example.ui
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -193,31 +190,12 @@ fun MainScreen(
     }
   }
 
-  val overlayDeniedMessage = stringResource(R.string.overlay_card_stopped)
-  val mediaProjectionLauncher =
-    rememberLauncherForActivityResult(
-      contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-      val data = result.data
-      if (result.resultCode == Activity.RESULT_OK && data != null) {
-        FloatingOverlayService.start(context, result.resultCode, data)
-      } else {
-        Toast.makeText(context, overlayDeniedMessage, Toast.LENGTH_SHORT).show()
-      }
-    }
-
-  val requestMediaProjection: () -> Unit = {
-    val projectionManager =
-      context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-    mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
-  }
-
   val overlayPermissionLauncher =
     rememberLauncherForActivityResult(
       contract = ActivityResultContracts.StartActivityForResult()
     ) {
       if (Settings.canDrawOverlays(context)) {
-        requestMediaProjection()
+        FloatingOverlayService.start(context)
       }
     }
 
@@ -226,7 +204,7 @@ fun MainScreen(
       contract = ActivityResultContracts.RequestPermission()
     ) {
       if (Settings.canDrawOverlays(context)) {
-        requestMediaProjection()
+        FloatingOverlayService.start(context)
       } else {
         val intent =
           Intent(
@@ -254,7 +232,7 @@ fun MainScreen(
         )
       overlayPermissionLauncher.launch(intent)
     } else {
-      requestMediaProjection()
+      FloatingOverlayService.start(context)
     }
   }
 

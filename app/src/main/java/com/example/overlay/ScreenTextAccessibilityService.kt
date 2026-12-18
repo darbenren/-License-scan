@@ -3,9 +3,11 @@ package com.example.overlay
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -13,7 +15,9 @@ import com.example.data.LicenseExtractionHub
 import com.example.data.LicenseFieldParser
 import com.example.model.LicenseFields
 import java.lang.ref.WeakReference
+import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Directly reads the UI node tree (including deeply nested WeChat Mini Program WebView nodes,
@@ -48,6 +52,73 @@ class ScreenTextAccessibilityService : AccessibilityService() {
     instanceRef = null
     LicenseExtractionHub.setAccessibilityEnabled(false)
     super.onDestroy()
+  }
+
+  /**
+   * Takes a single on-demand screenshot on Android 11+ (API 30+) with ZERO continuous mirroring
+   * or MediaProjection consent popup. Used when tapping the floating overlay top button (扫).
+   */
+  suspend fun captureOneShotBitmap(): OneShotShotResult {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+      return OneShotShotResult.Error("Android 10 暂不支持单次无障碍截屏，请长按上按钮开启摄像头扫码")
+    }
+    return suspendCancellableCoroutine { continuation ->
+      try {
+        takeScreenshot(
+          Display.DEFAULT_DISPLAY,
+          mainExecutor,
+          object : TakeScreenshotCallback {
+            override fun onSuccess(screenshot: ScreenshotResult) {
+              val hwBuffer = screenshot.hardwareBuffer
+              val softwareBitmap =
+                try {
+                  val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                  val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                  wrapped?.recycle()
+                  copy
+                } catch (_: Exception) {
+                  null
+                } finally {
+                  runCatching { hwBuffer.close() }
+                }
+
+              if (continuation.isActive) {
+                if (softwareBitmap != null) {
+                  continuation.resume(OneShotShotResult.Success(softwareBitmap))
+                } else {
+                  continuation.resume(OneShotShotResult.Error("画面读取失败，请重试"))
+                }
+              } else {
+                softwareBitmap?.recycle()
+              }
+            }
+
+            override fun onFailure(errorCode: Int) {
+              val message =
+                when (errorCode) {
+                  ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "点击过快，请稍候再试"
+                  ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "无障碍截屏未授权，请重新开启服务"
+                  ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY -> "当前屏幕不可截取"
+                  else -> "单次截屏失败（代码 $errorCode）"
+                }
+              if (continuation.isActive) {
+                continuation.resume(OneShotShotResult.Error(message))
+              }
+            }
+          },
+        )
+      } catch (e: Exception) {
+        if (continuation.isActive) {
+          continuation.resume(OneShotShotResult.Error(e.message ?: "单次截屏异常"))
+        }
+      }
+    }
+  }
+
+  sealed interface OneShotShotResult {
+    data class Success(val bitmap: Bitmap) : OneShotShotResult
+
+    data class Error(val message: String) : OneShotShotResult
   }
 
   /**

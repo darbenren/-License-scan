@@ -72,19 +72,19 @@
 
     <string name="overlay_notification_channel">悬浮核验控制</string>
     <string name="overlay_notification_title">证照扫码悬浮窗运行中</string>
-    <string name="overlay_notification_text">上：扫码 · 中：返回 · 下：提取/对比 · 清：清除状态</string>
+    <string name="overlay_notification_text">上：点按扫图 / 长按相机 · 中：返回 · 下：提取/对比 · 清：清除状态</string>
     <string name="overlay_action_stop">关闭浮窗</string>
     <string name="overlay_btn_top">扫</string>
     <string name="overlay_btn_middle">回</string>
     <string name="overlay_btn_bottom">比</string>
     <string name="overlay_btn_reset">清</string>
-    <string name="cd_overlay_top">上按钮：扫描屏幕二维码并提取复制</string>
+    <string name="cd_overlay_top">上按钮：点按扫描当前打开图片中的二维码，长按打开摄像头小窗扫码</string>
     <string name="cd_overlay_middle">中按钮：返回证照扫码软件</string>
     <string name="cd_overlay_bottom">下按钮：提取并对比核验</string>
     <string name="cd_overlay_reset">清除按钮：重置上下按钮状态</string>
 
     <string name="overlay_card_title">悬浮窗快捷核验</string>
-    <string name="overlay_card_desc">上：屏幕扫码复制（过期闪红） · 中：回到软件 · 下：直接提取复制或对比（不同闪红并复制） · 清：清除上下按钮状态</string>
+    <string name="overlay_card_desc">上：点按单次扫图（无持续录屏）/ 长按摄像头小窗扫码（过期闪红） · 中：回软件 · 下：直接提取或对比 · 清：重置状态</string>
     <string name="overlay_card_running">浮窗已开启</string>
     <string name="overlay_card_stopped">浮窗未开启</string>
     <string name="action_start_overlay">开启悬浮窗</string>
@@ -104,8 +104,12 @@
     <string name="compare_diff_copied_hint">已将不同的可复制字段写入剪贴板（有效日期仅核验不复制）。</string>
 
     <string name="accessibility_service_label">证照扫码屏幕读取</string>
-    <string name="accessibility_service_description">仅在点击悬浮窗下按钮时，读取当前打开界面的证照字段和有效日期文字（含网页下拉内容）并与扫码结果对比。</string>
-    <string name="overlay_accessibility_enabled">屏幕读取服务：已开启</string>
-    <string name="overlay_accessibility_disabled">屏幕读取服务：未开启（下按钮需要）</string>
+    <string name="accessibility_service_description">仅在点击悬浮窗按钮时按需工作：上按钮单次截取当前打开的图片识别二维码（无后台录屏）；下按钮读取当前界面文字（含网页下拉）对比或复制。</string>
+    <string name="overlay_accessibility_enabled">无障碍服务：已开启</string>
+    <string name="overlay_accessibility_disabled">无障碍服务：未开启（上/下按钮需要）</string>
     <string name="action_enable_accessibility">开启服务</string>
+    <string name="floating_camera_title">摄像头扫码</string>
+    <string name="floating_camera_hint">对准二维码，识别成功后自动关闭</string>
+    <string name="cd_close_camera">关闭摄像头小窗</string>
+    <string name="cd_floating_camera_pick_image">选择本地图片识别二维码</string>
 </resources>

@@ -58,6 +58,16 @@ object LicenseExtractionHub {
   private val _flashEvents = MutableSharedFlow<OverlayFlashEvent>(extraBufferCapacity = 8)
   val flashEvents: SharedFlow<OverlayFlashEvent> = _flashEvents.asSharedFlow()
 
+  private val _cameraQrEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+  val cameraQrEvents: SharedFlow<String> = _cameraQrEvents.asSharedFlow()
+
+  fun dispatchCameraQrResult(qrContent: String) {
+    val trimmed = qrContent.trim()
+    if (trimmed.isNotEmpty()) {
+      _cameraQrEvents.tryEmit(trimmed)
+    }
+  }
+
   fun setOverlayRunning(running: Boolean) {
     _state.update {
       it.copy(

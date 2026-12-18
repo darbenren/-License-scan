@@ -1,6 +1,5 @@
 package com.example.overlay
 
-import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,25 +8,17 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.Image
-import android.media.ImageReader
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -49,7 +40,6 @@ import com.example.data.QrCodeScanner
 import com.example.data.WebExtractResult
 import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldComparator
-import com.example.model.LicenseFields
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,24 +49,26 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * 3-button floating overlay powered by SYSTEM_ALERT_WINDOW, MediaProjection, and
- * ScreenTextAccessibilityService (enabled by explicit user confirmation).
+ * Low-power floating overlay with zero continuous screen mirroring (no MediaProjection).
  *
- * - Top button (上): captures current screen frame, scans QR code offline, loads webpage in
- *   background, extracts 5 copyable fields + expiry date, auto-copies fields sequentially,
- *   and flashes red if expiry date is expired.
- * - Middle button (中): opens / brings MainActivity to foreground.
- * - Bottom button (下): directly reads the currently opened screen's UI node tree (including
- *   WebView nodes and scrollable content) via ScreenTextAccessibilityService, extracts the
- *   5 copyable fields + expiry date, compares against the top button result, copies differing
- *   copyable fields once, and flashes red when inconsistent.
+ * - Top button (扫):
+ *     • Tap: takes a single on-demand screenshot via AccessibilityService.takeScreenshot()
+ *       (Android 11+) to scan the currently opened image's QR code, extracts the 5 copyable
+ *       fields + expiry date, auto-copies sequentially, and flashes red if expired.
+ *     • Long press: opens FloatingCameraScanActivity mini-window camera scanner, which
+ *       auto-closes upon detecting a QR code and feeds the payload back here.
+ * - Middle button (回): opens / brings MainActivity to foreground.
+ * - Bottom button (比): reads the currently opened screen's UI node tree via
+ *   ScreenTextAccessibilityService (direct extract+copy when no top scan, or compare against
+ *   top scan and copy differing copyable fields + flash red on mismatch).
+ * - Reset button (清): cancels flashes and clears previous top/bottom button states.
  */
 class FloatingOverlayService : Service() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val mainHandler = Handler(Looper.getMainLooper())
   private val fieldParser = LicenseFieldParser()
   private val webPageExtractor = HeadlessWebPageExtractor(fieldParser)
   private val qrCodeScanner = QrCodeScanner()
@@ -87,15 +79,6 @@ class FloatingOverlayService : Service() {
   private var middleButton: LinearLayout? = null
   private var bottomButton: LinearLayout? = null
   private var layoutParams: WindowManager.LayoutParams? = null
-
-  private var mediaProjection: MediaProjection? = null
-  private var virtualDisplay: VirtualDisplay? = null
-  private var imageReader: ImageReader? = null
-  private var captureThread: HandlerThread? = null
-  private var captureHandler: Handler? = null
-  private var screenWidth = 1080
-  private var screenHeight = 1920
-  private var screenDensity = 320
 
   private var topFlashJob: Job? = null
   private var bottomFlashJob: Job? = null
@@ -124,24 +107,7 @@ class FloatingOverlayService : Service() {
           return START_NOT_STICKY
         }
 
-        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
-        val resultData: Intent? =
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-          } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(EXTRA_RESULT_DATA)
-          }
-
-        // Foreground service type MUST be promoted before obtaining MediaProjection on Android 14+
         startOverlayForeground()
-
-        if (resultCode == Activity.RESULT_OK && resultData != null) {
-          initMediaProjection(resultCode, resultData)
-        } else {
-          showToast("未授予屏幕捕获权限，上按钮扫码功能不可用")
-        }
-
         if (overlayRoot == null) {
           showOverlayView()
         }
@@ -153,11 +119,11 @@ class FloatingOverlayService : Service() {
 
   private fun startOverlayForeground() {
     val notification = buildNotification()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       startForeground(
         NOTIFICATION_ID,
         notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
       )
     } else {
       startForeground(NOTIFICATION_ID, notification)
@@ -219,8 +185,12 @@ class FloatingOverlayService : Service() {
       }
     }
     serviceScope.launch {
+      LicenseExtractionHub.cameraQrEvents.collect { qrContent ->
+        handleScannedQrPayload(qrContent, sourceLabel = "摄像头小窗提取")
+      }
+    }
+    serviceScope.launch {
       LicenseExtractionHub.state.collectLatest { state ->
-        // Keep subtle red indicator when pinned (expired top / inconsistent bottom)
         if (topFlashJob?.isActive != true) {
           topButton?.background =
             buildButtonDrawable(
@@ -239,70 +209,6 @@ class FloatingOverlayService : Service() {
             )
         }
       }
-    }
-  }
-
-  private fun initMediaProjection(resultCode: Int, data: Intent) {
-    releaseMediaProjection()
-    updateScreenMetrics()
-
-    val thread = HandlerThread("LicenseQrCapture").apply { start() }
-    captureThread = thread
-    captureHandler = Handler(thread.looper)
-
-    val projectionManager =
-      getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-    val projection = projectionManager.getMediaProjection(resultCode, data) ?: return
-    mediaProjection = projection
-
-    projection.registerCallback(
-      object : MediaProjection.Callback() {
-        override fun onStop() {
-          serviceScope.launch {
-            releaseMediaProjection()
-            showToast("屏幕捕获已停止，如需再次扫码请重新开启浮窗")
-          }
-        }
-      },
-      Handler(Looper.getMainLooper()),
-    )
-
-    val reader =
-      ImageReader.newInstance(
-        screenWidth.coerceAtLeast(360),
-        screenHeight.coerceAtLeast(640),
-        PixelFormat.RGBA_8888,
-        2,
-      )
-    imageReader = reader
-
-    virtualDisplay =
-      projection.createVirtualDisplay(
-        "LicenseQrScreenCapture",
-        screenWidth.coerceAtLeast(360),
-        screenHeight.coerceAtLeast(640),
-        screenDensity.coerceAtLeast(1),
-        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-        reader.surface,
-        null,
-        captureHandler,
-      )
-  }
-
-  private fun updateScreenMetrics() {
-    val wm = windowManager ?: return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      val bounds = wm.currentWindowMetrics.bounds
-      screenWidth = bounds.width()
-      screenHeight = bounds.height()
-      screenDensity = resources.displayMetrics.densityDpi
-    } else {
-      val metrics = DisplayMetrics()
-      @Suppress("DEPRECATION")
-      wm.defaultDisplay.getRealMetrics(metrics)
-      screenWidth = metrics.widthPixels
-      screenHeight = metrics.heightPixels
-      screenDensity = metrics.densityDpi
     }
   }
 
@@ -377,10 +283,15 @@ class FloatingOverlayService : Service() {
         y = dp(220)
       }
 
-    attachDraggableTouchListener(container, topBtn) { onTopButtonClick() }
-    attachDraggableTouchListener(container, midBtn) { onMiddleButtonClick() }
-    attachDraggableTouchListener(container, botBtn) { onBottomButtonClick() }
-    attachDraggableTouchListener(container, resetBtn) { onResetButtonClick() }
+    attachDraggableTouchListener(
+      root = container,
+      target = topBtn,
+      onClick = { onTopButtonClick() },
+      onLongClick = { onTopButtonLongClick() },
+    )
+    attachDraggableTouchListener(container, midBtn, onClick = { onMiddleButtonClick() })
+    attachDraggableTouchListener(container, botBtn, onClick = { onBottomButtonClick() })
+    attachDraggableTouchListener(container, resetBtn, onClick = { onResetButtonClick() })
 
     overlayRoot = container
     topButton = topBtn
@@ -446,13 +357,25 @@ class FloatingOverlayService : Service() {
     root: View,
     target: View,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
   ) {
     val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+    val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
     var downX = 0f
     var downY = 0f
     var startParamX = 0
     var startParamY = 0
     var dragging = false
+    var longPressTriggered = false
+
+    val longPressRunnable = Runnable {
+      if (!dragging && onLongClick != null) {
+        longPressTriggered = true
+        target.alpha = 1f
+        target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onLongClick.invoke()
+      }
+    }
 
     target.setOnTouchListener { view, event ->
       val params = layoutParams ?: return@setOnTouchListener false
@@ -463,7 +386,11 @@ class FloatingOverlayService : Service() {
           startParamX = params.x
           startParamY = params.y
           dragging = false
+          longPressTriggered = false
           view.alpha = 0.82f
+          if (onLongClick != null) {
+            mainHandler.postDelayed(longPressRunnable, longPressTimeout)
+          }
           true
         }
         MotionEvent.ACTION_MOVE -> {
@@ -471,8 +398,9 @@ class FloatingOverlayService : Service() {
           val dy = event.rawY - downY
           if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
             dragging = true
+            mainHandler.removeCallbacks(longPressRunnable)
           }
-          if (dragging) {
+          if (dragging && !longPressTriggered) {
             // Gravity is END|TOP so moving finger right decreases x offset
             params.x = (startParamX - dx.toInt()).coerceAtLeast(0)
             params.y = (startParamY + dy.toInt()).coerceAtLeast(dp(24))
@@ -481,14 +409,16 @@ class FloatingOverlayService : Service() {
           true
         }
         MotionEvent.ACTION_UP -> {
+          mainHandler.removeCallbacks(longPressRunnable)
           view.alpha = 1f
-          if (!dragging) {
+          if (!dragging && !longPressTriggered) {
             view.performClick()
             onClick()
           }
           true
         }
         MotionEvent.ACTION_CANCEL -> {
+          mainHandler.removeCallbacks(longPressRunnable)
           view.alpha = 1f
           true
         }
@@ -499,42 +429,73 @@ class FloatingOverlayService : Service() {
 
   private fun onTopButtonClick() {
     if (isScanning) return
-    val reader = imageReader
-    if (mediaProjection == null || reader == null) {
-      showToast("屏幕捕获未就绪，请回到软件重新开启浮窗")
-      onMiddleButtonClick()
+
+    val service = ScreenTextAccessibilityService.getInstance()
+    if (service == null) {
+      showToast("请先开启“证照扫码”无障碍服务（单次扫图无需录屏），或长按上按钮开摄像头")
+      val settingsIntent =
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+      runCatching { startActivity(settingsIntent) }
       return
     }
 
     isScanning = true
-    LicenseExtractionHub.setOverlayStatus("正在截取屏幕并识别二维码…")
+    LicenseExtractionHub.setOverlayStatus("正在单次识别当前打开的图片二维码…")
     serviceScope.launch {
       try {
         // Hide overlay briefly so it never occludes a QR code near the screen edge
         overlayRoot?.visibility = View.INVISIBLE
-        delay(120)
-        val bitmap = withContext(Dispatchers.IO) { captureLatestBitmap(reader) }
+        delay(80)
+        val shotResult = service.captureOneShotBitmap()
         overlayRoot?.visibility = View.VISIBLE
 
-        if (bitmap == null) {
-          showToast("屏幕截取失败，请重试")
-          return@launch
-        }
-
-        val qrContent =
-          try {
-            qrCodeScanner.scanBitmap(bitmap)
-          } finally {
-            bitmap.recycle()
+        when (shotResult) {
+          is ScreenTextAccessibilityService.OneShotShotResult.Error -> {
+            showToast(shotResult.message)
+            LicenseExtractionHub.setOverlayStatus(shotResult.message)
           }
+          is ScreenTextAccessibilityService.OneShotShotResult.Success -> {
+            val qrContent =
+              try {
+                qrCodeScanner.scanBitmap(shotResult.bitmap)
+              } finally {
+                shotResult.bitmap.recycle()
+              }
 
-        if (qrContent.isNullOrBlank()) {
-          showToast("二维码识别失败")
-          LicenseExtractionHub.setOverlayStatus("二维码识别失败")
-          return@launch
+            if (qrContent.isNullOrBlank()) {
+              showToast("二维码识别失败")
+              LicenseExtractionHub.setOverlayStatus("二维码识别失败")
+              return@launch
+            }
+
+            handleScannedQrPayload(qrContent, sourceLabel = "单次扫图提取")
+          }
         }
+      } finally {
+        overlayRoot?.visibility = View.VISIBLE
+        isScanning = false
+      }
+    }
+  }
 
-        val parseResult = extractFromQrPayload(qrContent)
+  private fun onTopButtonLongClick() {
+    val intent =
+      Intent(this, FloatingCameraScanActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+      }
+    startActivity(intent)
+  }
+
+  private fun handleScannedQrPayload(qrContent: String, sourceLabel: String) {
+    if (isScanning && sourceLabel == "摄像头小窗提取") {
+      // Allow camera result to proceed cleanly
+    }
+    serviceScope.launch {
+      isScanning = true
+      try {
+        val parseResult = extractFromQrPayload(qrContent, sourceLabel)
         when (parseResult) {
           is ParseResult.Success -> {
             val fields = parseResult.fields
@@ -572,13 +533,12 @@ class FloatingOverlayService : Service() {
           }
         }
       } finally {
-        overlayRoot?.visibility = View.VISIBLE
         isScanning = false
       }
     }
   }
 
-  private suspend fun extractFromQrPayload(qrContent: String): ParseResult {
+  private suspend fun extractFromQrPayload(qrContent: String, sourceLabel: String): ParseResult {
     return if (fieldParser.isHttpUrl(qrContent)) {
       val queryFields = fieldParser.extractFromUrlQuery(qrContent)
       when (val webResult = webPageExtractor.extractFromUrl(this, qrContent)) {
@@ -587,7 +547,7 @@ class FloatingOverlayService : Service() {
           if (merged.hasAnyData) {
             ParseResult.Success(
               fields = merged,
-              sourceType = "浮窗网页提取",
+              sourceType = sourceLabel,
               rawContent = qrContent,
             )
           } else {
@@ -605,44 +565,6 @@ class FloatingOverlayService : Service() {
       }
     } else {
       fieldParser.parseQrContent(qrContent)
-    }
-  }
-
-  private fun captureLatestBitmap(reader: ImageReader): Bitmap? {
-    var image: Image? = null
-    for (attempt in 0 until 8) {
-      val latest = runCatching { reader.acquireLatestImage() }.getOrNull()
-      if (latest != null) {
-        image = latest
-        break
-      }
-      Thread.sleep(60)
-    }
-    val captured = image ?: return null
-    return try {
-      val plane = captured.planes[0]
-      val buffer = plane.buffer
-      val pixelStride = plane.pixelStride
-      val rowStride = plane.rowStride
-      val rowPadding = rowStride - pixelStride * captured.width
-      val bitmap =
-        Bitmap.createBitmap(
-          captured.width + rowPadding / pixelStride,
-          captured.height,
-          Bitmap.Config.ARGB_8888,
-        )
-      bitmap.copyPixelsFromBuffer(buffer)
-      if (bitmap.width != captured.width) {
-        Bitmap.createBitmap(bitmap, 0, 0, captured.width, captured.height).also {
-          bitmap.recycle()
-        }
-      } else {
-        bitmap
-      }
-    } catch (_: Exception) {
-      null
-    } finally {
-      captured.close()
     }
   }
 
@@ -803,21 +725,9 @@ class FloatingOverlayService : Service() {
   }
 
   private fun showToast(message: String) {
-    Handler(Looper.getMainLooper()).post {
+    mainHandler.post {
       Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
     }
-  }
-
-  private fun releaseMediaProjection() {
-    runCatching { virtualDisplay?.release() }
-    virtualDisplay = null
-    runCatching { imageReader?.close() }
-    imageReader = null
-    runCatching { mediaProjection?.stop() }
-    mediaProjection = null
-    runCatching { captureThread?.quitSafely() }
-    captureThread = null
-    captureHandler = null
   }
 
   private fun dp(value: Int): Int =
@@ -830,10 +740,10 @@ class FloatingOverlayService : Service() {
 
   override fun onDestroy() {
     super.onDestroy()
+    mainHandler.removeCallbacksAndMessages(null)
     topFlashJob?.cancel()
     bottomFlashJob?.cancel()
     serviceScope.cancel()
-    releaseMediaProjection()
     overlayRoot?.let { runCatching { windowManager?.removeView(it) } }
     overlayRoot = null
     qrCodeScanner.close()
@@ -843,8 +753,6 @@ class FloatingOverlayService : Service() {
   companion object {
     const val ACTION_START = "com.example.overlay.ACTION_START"
     const val ACTION_STOP = "com.example.overlay.ACTION_STOP"
-    const val EXTRA_RESULT_CODE = "extra_result_code"
-    const val EXTRA_RESULT_DATA = "extra_result_data"
 
     private const val CHANNEL_ID = "license_qr_overlay_channel"
     private const val NOTIFICATION_ID = 10042
@@ -856,12 +764,10 @@ class FloatingOverlayService : Service() {
     private val COLOR_RED_BRIGHT = Color.parseColor("#FF1744")
     private val COLOR_RED_PINNED = Color.parseColor("#C62828")
 
-    fun start(context: Context, resultCode: Int, data: Intent) {
+    fun start(context: Context) {
       val intent =
         Intent(context, FloatingOverlayService::class.java).apply {
           action = ACTION_START
-          putExtra(EXTRA_RESULT_CODE, resultCode)
-          putExtra(EXTRA_RESULT_DATA, data)
         }
       ContextCompat.startForegroundService(context, intent)
     }
