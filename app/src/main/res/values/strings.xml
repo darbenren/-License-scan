@@ -21,9 +21,14 @@
     <string name="field_person_in_charge">负责人</string>
     <string name="field_license_no">许可证编号</string>
     <string name="field_business_place">经营场所</string>
+    <string name="field_expiry_date">有效日期</string>
+    <string name="field_expiry_expired">已过期</string>
+    <string name="field_expiry_valid">未过期</string>
+    <string name="field_expiry_long_term">长期有效</string>
+    <string name="field_expiry_no_copy">仅核验 · 不复制</string>
     <string name="field_empty_value">未提取到内容</string>
 
-    <string name="label_results_title">识别结果（6项字段）</string>
+    <string name="label_results_title">识别结果（5项字段）</string>
     <string name="label_active_clipboard">当前剪贴板</string>
     <string name="label_auto_copy_running">正在快速自动依次写入剪贴板</string>
     <string name="label_auto_copy_step">%1$d / %2$d · %3$s</string>
@@ -42,8 +47,8 @@
     <string name="status_saving_photo">正在保存原图到相册…</string>
     <string name="status_scanning_qr">正在离线识别二维码…</string>
     <string name="status_fetching_url">正在后台打开网页并提取内容…</string>
-    <string name="status_success_all">已成功提取全部 6 个字段，已开始每 2 秒循环写入剪贴板</string>
-    <string name="status_success_partial">已提取 %1$d / 6 个字段（部分缺失），可点击“开始轮写”或单项复制</string>
+    <string name="status_success_all">已成功提取全部 5 个字段，已开始自动写入剪贴板</string>
+    <string name="status_success_partial">已提取 %1$d / 5 个字段</string>
 
     <string name="error_qr_scan_failed">二维码识别失败</string>
     <string name="error_qr_dialog_title">提示</string>

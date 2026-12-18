@@ -254,7 +254,7 @@ class LicenseScannerViewModel(
         when (val webResult = webPageExtractor.extractFromUrl(context, qrContent)) {
           is WebExtractResult.Extracted -> {
             val merged = webResult.fields.mergeMissingFrom(queryFields)
-            if (merged.hasAnyField) {
+            if (merged.hasAnyData) {
               ParseResult.Success(
                 fields = merged,
                 sourceType = "后台网页提取",

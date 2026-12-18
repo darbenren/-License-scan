@@ -49,7 +49,7 @@ class LicenseFieldParser(
 
     // 1. Prioritize JSON payload
     val jsonFields = extractFromJsonText(trimmed)
-    if (jsonFields.hasAnyField) {
+    if (jsonFields.hasAnyData) {
       return ParseResult.Success(
         fields = jsonFields,
         sourceType = "JSON",
@@ -65,7 +65,7 @@ class LicenseFieldParser(
         onSuccess = { body ->
           val bodyFields = extractFromResponseBody(body)
           val merged = bodyFields.mergeMissingFrom(queryFields)
-          if (merged.hasAnyField) {
+          if (merged.hasAnyData) {
             ParseResult.Success(
               fields = merged,
               sourceType = "HTTP链接",
@@ -76,7 +76,7 @@ class LicenseFieldParser(
           }
         },
         onFailure = { error ->
-          if (queryFields.hasAnyField) {
+          if (queryFields.hasAnyData) {
             ParseResult.Success(
               fields = queryFields,
               sourceType = "链接参数",
@@ -94,7 +94,7 @@ class LicenseFieldParser(
 
     // 3. Plain key-value text fallback (e.g., 企业名称：xxx)
     val plainFields = extractFromPlainText(trimmed)
-    return if (plainFields.hasAnyField) {
+    return if (plainFields.hasAnyData) {
       ParseResult.Success(
         fields = plainFields,
         sourceType = "文本键值对",
@@ -137,16 +137,13 @@ class LicenseFieldParser(
           val key = pair.optString(0, "").trim()
           val value = pair.optString(1, "").trim()
           if (key.isNotEmpty() && value.isNotEmpty()) {
-            val type = matchFieldType(key)
-            if (type != null) {
-              result = result.withIfBlank(type, value)
-            }
+            result = result.applyKeyValue(key, value)
           }
         }
       }
 
       // 3. Extract from rendered plain text lines (colon, equals, or two-line label/value)
-      if (!result.isAllExtracted && pageText.isNotBlank()) {
+      if ((!result.isAllExtracted || result.expiryDate.isBlank()) && pageText.isNotBlank()) {
         result = result.mergeMissingFrom(extractFromPlainText(pageText))
       }
     } catch (_: Exception) {
@@ -238,10 +235,7 @@ class LicenseFieldParser(
         else -> {
           val strValue = value.toString().trim()
           if (strValue.isNotEmpty() && strValue != "null") {
-            val mappedType = matchFieldType(key)
-            if (mappedType != null) {
-              fields = fields.withIfBlank(mappedType, strValue)
-            }
+            fields = fields.applyKeyValue(key, strValue)
           }
         }
       }
@@ -294,10 +288,7 @@ class LicenseFieldParser(
       val rawKey = cleanInlineHtml(match.groupValues[1])
       val rawVal = cleanInlineHtml(match.groupValues[2])
       if (rawKey.isNotEmpty() && rawVal.isNotEmpty()) {
-        val type = matchFieldType(rawKey)
-        if (type != null) {
-          result = result.withIfBlank(type, rawVal)
-        }
+        result = result.applyKeyValue(rawKey, rawVal)
       }
     }
     return result
@@ -318,40 +309,39 @@ class LicenseFieldParser(
       val key = trimmed.substring(0, separatorIdx).trim()
       val value = trimmed.substring(separatorIdx + 1).trim()
       if (value.isNotEmpty()) {
-        val type = matchFieldType(key)
-        if (type != null) {
-          result = result.withIfBlank(type, value)
-        }
+        result = result.applyKeyValue(key, value)
       }
     }
 
     // 2. Two-line label/value parsing common on mobile H5 license webpages (label on line i, value on line i+1)
-    if (!result.isAllExtracted && nonEmptyLines.size >= 2) {
+    if ((!result.isAllExtracted || result.expiryDate.isBlank()) && nonEmptyLines.size >= 2) {
       for (i in 0 until nonEmptyLines.size - 1) {
         val line = nonEmptyLines[i]
         val nextLine = nonEmptyLines[i + 1]
         val cleanedLabel = line.trimEnd(':', '：', '=', ' ', '\t')
-        val type = matchFieldType(cleanedLabel) ?: continue
-        val nextIsAnotherLabel = matchFieldType(nextLine.trimEnd(':', '：', '=', ' ', '\t')) != null
+        val isKnownLabel = matchFieldType(cleanedLabel) != null || isExpiryKey(cleanedLabel)
+        if (!isKnownLabel) continue
+        val nextCleaned = nextLine.trimEnd(':', '：', '=', ' ', '\t')
+        val nextIsAnotherLabel = matchFieldType(nextCleaned) != null || isExpiryKey(nextCleaned)
         if (!nextIsAnotherLabel && nextLine.isNotBlank()) {
-          result = result.withIfBlank(type, nextLine)
+          result = result.applyKeyValue(cleanedLabel, nextLine)
         }
       }
     }
 
     // 3. Targeted regex scan across full text for inline multi-field blocks
-    if (!result.isAllExtracted) {
+    if (!result.isAllExtracted || result.expiryDate.isBlank()) {
       val allAliases =
         listOf(
-          LicenseFieldType.COMPANY_NAME to listOf("企业名称", "生产者名称", "公司名称", "单位名称", "商事主体名称"),
+          LicenseFieldType.COMPANY_NAME to listOf("企业名称", "生产者名称", "经营者名称", "公司名称", "单位名称", "商事主体名称"),
           LicenseFieldType.CREDIT_CODE to listOf("统一社会信用代码", "社会信用代码", "信用代码"),
-          LicenseFieldType.LEGAL_PERSON to listOf("法定代表人", "法人代表"),
-          LicenseFieldType.PERSON_IN_CHARGE to listOf("主要负责人", "负责人"),
+          LicenseFieldType.LEGAL_PERSON to listOf("法定代表人", "法人代表", "主要负责人", "负责人"),
           LicenseFieldType.LICENSE_NO to listOf("许可证编号", "许可证号"),
           LicenseFieldType.BUSINESS_PLACE to listOf("经营场所", "生产地址", "经营地址", "注册地址"),
         )
+      val expiryLabels = listOf("有效截止日期", "有效期限", "有效期至", "有效日期", "有效期", "截止日期", "到期日期", "失效日期")
       val stopPattern =
-        (allAliases.flatMap { it.second } + listOf("住所"))
+        (allAliases.flatMap { it.second } + expiryLabels + listOf("住所"))
           .sortedByDescending { it.length }
           .joinToString("|")
       for ((type, labels) in allAliases) {
@@ -364,6 +354,19 @@ class LicenseFieldParser(
           val value = pattern.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
           if (value.isNotEmpty()) {
             result = result.withIfBlank(type, value)
+            break
+          }
+        }
+      }
+      if (result.expiryDate.isBlank()) {
+        for (label in expiryLabels) {
+          val pattern =
+            Regex(
+              """$label\s*[:：=]\s*([^\n\r;；]+?)(?=\s+(?:$stopPattern)\s*[:：=]|[\n\r;；]|$)"""
+            )
+          val value = pattern.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+          if (value.isNotEmpty()) {
+            result = result.withExpiryIfBlank(value)
             break
           }
         }
@@ -383,10 +386,7 @@ class LicenseFieldParser(
           val key = smartUrlDecode(parts[0])
           val value = smartUrlDecode(parts[1]).trim()
           if (value.isNotEmpty()) {
-            val type = matchFieldType(key)
-            if (type != null) {
-              result = result.withIfBlank(type, value)
-            }
+            result = result.applyKeyValue(key, value)
           }
         }
       }
@@ -558,9 +558,11 @@ class LicenseFieldParser(
           "enterprisename",
           "producername",
           "manufacturername",
+          "operatorname",
           "orgname",
           "qymc",
           "sczmc",
+          "jyzmc",
         ) -> LicenseFieldType.COMPANY_NAME
 
       normalized in
@@ -582,28 +584,24 @@ class LicenseFieldParser(
           "法人代表",
           "法人姓名",
           "法人",
-          "legalperson",
-          "legalrep",
-          "legalrepresentative",
-          "lerep",
-          "fddbr",
-        ) -> LicenseFieldType.LEGAL_PERSON
-
-      normalized in
-        setOf(
           "负责人",
           "主要负责人",
           "单位负责人",
           "安全负责人",
           "质量负责人",
           "经营负责人",
+          "legalperson",
+          "legalrep",
+          "legalrepresentative",
+          "lerep",
+          "fddbr",
           "personincharge",
           "principal",
           "leader",
           "manager",
           "chargeperson",
           "fzr",
-        ) -> LicenseFieldType.PERSON_IN_CHARGE
+        ) -> LicenseFieldType.LEGAL_PERSON
 
       normalized in
         setOf(
@@ -641,12 +639,13 @@ class LicenseFieldParser(
 
       normalized.contains("统一社会信用代码") || normalized.contains("社会信用代码") ->
         LicenseFieldType.CREDIT_CODE
-      normalized.contains("法定代表人") -> LicenseFieldType.LEGAL_PERSON
-      normalized.contains("负责人") -> LicenseFieldType.PERSON_IN_CHARGE
+      normalized.contains("法定代表人") || normalized.contains("负责人") ->
+        LicenseFieldType.LEGAL_PERSON
       normalized.contains("许可证编号") || normalized.contains("许可证号") ->
         LicenseFieldType.LICENSE_NO
       normalized.contains("企业名称") ||
         normalized.contains("生产者名称") ||
+        normalized.contains("经营者名称") ||
         normalized.contains("公司名称") ->
         LicenseFieldType.COMPANY_NAME
       normalized.contains("住所") || normalized.contains("domicile") -> null
@@ -669,6 +668,51 @@ class LicenseFieldParser(
       .trim()
   }
 
+  private fun isExpiryKey(rawKey: String): Boolean {
+    val normalized =
+      rawKey
+        .replace(Regex("""[\s:：=*_\-()（）]+"""), "")
+        .lowercase()
+    if (normalized.isEmpty()) return false
+    return normalized in
+      setOf(
+        "有效日期",
+        "有效期至",
+        "有效期",
+        "有效期限",
+        "有效截止日期",
+        "截止日期",
+        "到期日期",
+        "失效日期",
+        "validto",
+        "validuntil",
+        "expiredate",
+        "expirydate",
+        "validity",
+        "yxqz",
+        "yxqrq",
+        "yxq",
+      ) ||
+      normalized.contains("有效日期") ||
+      normalized.contains("有效期至") ||
+      normalized.contains("有效期限") ||
+      normalized.contains("有效截止")
+  }
+
+  private fun LicenseFields.applyKeyValue(key: String, value: String): LicenseFields {
+    if (isExpiryKey(key)) {
+      return withExpiryIfBlank(value)
+    }
+    val type = matchFieldType(key) ?: return this
+    return withIfBlank(type, value)
+  }
+
+  private fun LicenseFields.withExpiryIfBlank(value: String): LicenseFields {
+    val cleaned = cleanFieldValue(value)
+    if (cleaned.isEmpty()) return this
+    return if (expiryDate.isBlank()) copy(expiryDate = cleaned) else this
+  }
+
   private fun LicenseFields.withIfBlank(type: LicenseFieldType, value: String): LicenseFields {
     val cleaned = cleanFieldValue(value)
     if (cleaned.isEmpty()) return this
@@ -676,8 +720,6 @@ class LicenseFieldParser(
       LicenseFieldType.COMPANY_NAME -> if (companyName.isBlank()) copy(companyName = cleaned) else this
       LicenseFieldType.CREDIT_CODE -> if (creditCode.isBlank()) copy(creditCode = cleaned) else this
       LicenseFieldType.LEGAL_PERSON -> if (legalPerson.isBlank()) copy(legalPerson = cleaned) else this
-      LicenseFieldType.PERSON_IN_CHARGE ->
-        if (personInCharge.isBlank()) copy(personInCharge = cleaned) else this
       LicenseFieldType.LICENSE_NO -> if (licenseNo.isBlank()) copy(licenseNo = cleaned) else this
       LicenseFieldType.BUSINESS_PLACE ->
         if (businessPlace.isBlank()) copy(businessPlace = cleaned) else this

@@ -88,6 +88,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldItem
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -276,13 +277,15 @@ fun MainScreen(
         }
 
         if (uiState.hasResult) {
-          AutoCopyStatusCard(
-            isAutoCopying = uiState.isAutoCopying,
-            isAutoCopyFinished = uiState.isAutoCopyFinished,
-            activeItem = uiState.activeFieldItem,
-            currentStep = uiState.currentCopyStep,
-            totalSteps = uiState.totalCopySteps,
-          )
+          if (uiState.fields.hasAnyField) {
+            AutoCopyStatusCard(
+              isAutoCopying = uiState.isAutoCopying,
+              isAutoCopyFinished = uiState.isAutoCopyFinished,
+              activeItem = uiState.activeFieldItem,
+              currentStep = uiState.currentCopyStep,
+              totalSteps = uiState.totalCopySteps,
+            )
+          }
 
           Text(
             text = stringResource(R.string.label_results_title),
@@ -301,6 +304,11 @@ fun MainScreen(
               onCopyClick = { viewModel.copySingleField(item) },
             )
           }
+
+          ExpiryDateCard(
+            expiryDate = uiState.fields.expiryDate,
+            status = remember(uiState.fields.expiryDate) { uiState.fields.checkExpiryStatus() },
+          )
         } else if (!uiState.isBusy) {
           EmptyGuideCard()
         }
@@ -848,6 +856,157 @@ private fun FieldItemCard(
             },
           modifier = Modifier.size(20.dp),
         )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ExpiryDateCard(
+  expiryDate: String,
+  status: ExpiryCheckStatus,
+) {
+  val isExpired = status is ExpiryCheckStatus.Expired
+  val isValidOrLongTerm =
+    status is ExpiryCheckStatus.Valid || status is ExpiryCheckStatus.LongTerm
+  val valueText =
+    expiryDate.trim().ifBlank { stringResource(R.string.field_empty_value) }
+
+  val statusLabel =
+    when (status) {
+      is ExpiryCheckStatus.Expired -> stringResource(R.string.field_expiry_expired)
+      is ExpiryCheckStatus.Valid -> stringResource(R.string.field_expiry_valid)
+      ExpiryCheckStatus.LongTerm -> stringResource(R.string.field_expiry_long_term)
+      ExpiryCheckStatus.Unknown,
+      ExpiryCheckStatus.Missing -> null
+    }
+
+  Card(
+    modifier = Modifier.fillMaxWidth().testTag("expiry_date_card"),
+    shape = MaterialTheme.shapes.medium,
+    colors =
+      CardDefaults.cardColors(
+        containerColor =
+          if (isExpired) MaterialTheme.colorScheme.errorContainer
+          else MaterialTheme.colorScheme.surface
+      ),
+    border =
+      BorderStroke(
+        width = if (isExpired) 1.5.dp else 1.dp,
+        color =
+          if (isExpired) MaterialTheme.colorScheme.error
+          else MaterialTheme.colorScheme.outlineVariant,
+      ),
+  ) {
+    Row(
+      modifier =
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Surface(
+        shape = CircleShape,
+        color =
+          when {
+            isExpired -> MaterialTheme.colorScheme.error
+            isValidOrLongTerm -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.surfaceVariant
+          },
+        modifier = Modifier.size(28.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector =
+              when {
+                isExpired -> Icons.Filled.ErrorOutline
+                isValidOrLongTerm -> Icons.Filled.CheckCircle
+                else -> Icons.Outlined.Info
+              },
+            contentDescription = null,
+            tint =
+              when {
+                isExpired -> MaterialTheme.colorScheme.onError
+                isValidOrLongTerm -> MaterialTheme.colorScheme.secondary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.width(12.dp))
+
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.field_expiry_date),
+            style = MaterialTheme.typography.labelMedium,
+            color =
+              if (isExpired) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+          )
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color =
+              if (isExpired) MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+              else MaterialTheme.colorScheme.surfaceVariant,
+          ) {
+            Text(
+              text = stringResource(R.string.field_expiry_no_copy),
+              style = MaterialTheme.typography.labelSmall,
+              color =
+                if (isExpired) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
+        Text(
+          text = valueText,
+          style = MaterialTheme.typography.bodyLarge,
+          fontWeight =
+            when {
+              isExpired -> FontWeight.Bold
+              expiryDate.isNotBlank() -> FontWeight.SemiBold
+              else -> FontWeight.Normal
+            },
+          color =
+            when {
+              isExpired -> MaterialTheme.colorScheme.error
+              expiryDate.isBlank() -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+              else -> MaterialTheme.colorScheme.onSurface
+            },
+        )
+      }
+
+      if (statusLabel != null) {
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+          shape = RoundedCornerShape(8.dp),
+          color =
+            when {
+              isExpired -> MaterialTheme.colorScheme.error
+              isValidOrLongTerm -> MaterialTheme.colorScheme.secondaryContainer
+              else -> MaterialTheme.colorScheme.surfaceVariant
+            },
+          modifier = Modifier.testTag("expiry_date_status"),
+        ) {
+          Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color =
+              when {
+                isExpired -> MaterialTheme.colorScheme.onError
+                isValidOrLongTerm -> MaterialTheme.colorScheme.onSecondaryContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          )
+        }
       }
     }
   }

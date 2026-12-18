@@ -2,8 +2,12 @@ package com.example
 
 import com.example.data.LicenseFieldParser
 import com.example.data.ParseResult
+import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldType
 import com.example.model.LicenseFields
+import java.net.URLEncoder
+import java.nio.charset.Charset
+import java.time.LocalDate
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +24,7 @@ class LicenseFieldParserTest {
   private val parser = LicenseFieldParser()
 
   @Test
-  fun `parse Chinese JSON extracts all six fields in exact order`() = runTest {
+  fun `parse Chinese JSON extracts all five fields in exact order`() = runTest {
     val json =
       """
       {
@@ -44,7 +48,6 @@ class LicenseFieldParserTest {
         LicenseFieldType.COMPANY_NAME,
         LicenseFieldType.CREDIT_CODE,
         LicenseFieldType.LEGAL_PERSON,
-        LicenseFieldType.PERSON_IN_CHARGE,
         LicenseFieldType.LICENSE_NO,
         LicenseFieldType.BUSINESS_PLACE,
       ),
@@ -52,10 +55,10 @@ class LicenseFieldParserTest {
     )
     assertEquals("北京示例科技有限公司", ordered[0].value)
     assertEquals("91110108MA01234567", ordered[1].value)
-    assertEquals("张三", ordered[2].value)
-    assertEquals("李四", ordered[3].value)
-    assertEquals("JY11108010001234", ordered[4].value)
-    assertEquals("北京市海淀区中关村大街1号", ordered[5].value)
+    // Legal person or person in charge maps to the merged legalPerson field
+    assertTrue(ordered[2].value == "张三" || ordered[2].value == "李四")
+    assertEquals("JY11108010001234", ordered[3].value)
+    assertEquals("北京市海淀区中关村大街1号", ordered[4].value)
   }
 
   @Test
@@ -68,7 +71,6 @@ class LicenseFieldParserTest {
           "companyName": "上海示范餐饮有限公司",
           "creditCode": "91310115MA09876543",
           "legalPerson": "王五",
-          "personInCharge": "赵六",
           "licenseNo": "SC10131011500001",
           "businessPlace": "上海市浦东新区陆家嘴环路100号"
         }
@@ -82,9 +84,29 @@ class LicenseFieldParserTest {
     assertEquals("上海示范餐饮有限公司", fields.companyName)
     assertEquals("91310115MA09876543", fields.creditCode)
     assertEquals("王五", fields.legalPerson)
-    assertEquals("赵六", fields.personInCharge)
     assertEquals("SC10131011500001", fields.licenseNo)
     assertEquals("上海市浦东新区陆家嘴环路100号", fields.businessPlace)
+  }
+
+  @Test
+  fun `person in charge merges into legal person and operator name maps to company name`() = runTest {
+    val json =
+      """
+      {
+        "经营者名称": "幸福小吃店",
+        "统一社会信用代码": "92310101MA00011122",
+        "负责人": "周八",
+        "许可证编号": "JY23101010001234",
+        "经营场所": "上海市黄浦区南京路10号"
+      }
+      """.trimIndent()
+
+    val result = parser.parseQrContent(json)
+    assertTrue(result is ParseResult.Success)
+    val fields = (result as ParseResult.Success).fields
+    assertTrue(fields.isAllExtracted)
+    assertEquals("幸福小吃店", fields.companyName)
+    assertEquals("周八", fields.legalPerson)
   }
 
   @Test
@@ -95,7 +117,6 @@ class LicenseFieldParserTest {
         <tr><th>企业名称</th><td>深圳测试商贸有限公司</td></tr>
         <tr><th>统一社会信用代码</th><td>91440300MA5ABCDEFG</td></tr>
         <tr><th>法定代表人</th><td>陈七</td></tr>
-        <tr><th>负责人</th><td>周八</td></tr>
         <tr><th>许可证编号</th><td>JY24403000009999</td></tr>
         <tr><th>经营场所</th><td>深圳市南山区科技园南区</td></tr>
       </table></body></html>
@@ -106,7 +127,6 @@ class LicenseFieldParserTest {
     assertEquals("深圳测试商贸有限公司", fields.companyName)
     assertEquals("91440300MA5ABCDEFG", fields.creditCode)
     assertEquals("陈七", fields.legalPerson)
-    assertEquals("周八", fields.personInCharge)
     assertEquals("JY24403000009999", fields.licenseNo)
     assertEquals("深圳市南山区科技园南区", fields.businessPlace)
   }
@@ -141,7 +161,7 @@ class LicenseFieldParserTest {
     val snapshot =
       """
       {
-        "text": "电子营业执照公示\n企业名称\n杭州云端测试有限公司\n统一社会信用代码\n91330100MA2ZZZZZZZ\n法定代表人\n孙九\n负责人\n周十\n许可证编号\nJY13301000008888\n经营场所\n浙江省杭州市西湖区文三路100号",
+        "text": "电子营业执照公示\n企业名称\n杭州云端测试有限公司\n统一社会信用代码\n91330100MA2ZZZZZZZ\n法定代表人\n孙九\n许可证编号\nJY13301000008888\n经营场所\n浙江省杭州市西湖区文三路100号",
         "pairs": [
           ["企业名称", "杭州云端测试有限公司"],
           ["许可证编号", "JY13301000008888"]
@@ -154,7 +174,6 @@ class LicenseFieldParserTest {
     assertEquals("杭州云端测试有限公司", fields.companyName)
     assertEquals("91330100MA2ZZZZZZZ", fields.creditCode)
     assertEquals("孙九", fields.legalPerson)
-    assertEquals("周十", fields.personInCharge)
     assertEquals("JY13301000008888", fields.licenseNo)
     assertEquals("浙江省杭州市西湖区文三路100号", fields.businessPlace)
   }
@@ -181,7 +200,7 @@ class LicenseFieldParserTest {
   @Test
   fun `decodeResponseBytes handles GBK Chinese HTML without charset header`() {
     val gbkHtml = "<html><body>企业名称：山东示例食品厂</body></html>"
-    val bytes = gbkHtml.toByteArray(java.nio.charset.Charset.forName("GB18030"))
+    val bytes = gbkHtml.toByteArray(Charset.forName("GB18030"))
     val decoded = parser.decodeResponseBytes(bytes, headerCharset = null)
     assertTrue(decoded.contains("企业名称：山东示例食品厂"))
   }
@@ -193,7 +212,7 @@ class LicenseFieldParserTest {
 
   @Test
   fun `smartUrlDecode handles GBK percent-encoded Chinese query params`() {
-    val encoded = java.net.URLEncoder.encode("北京示例", "GB18030")
+    val encoded = URLEncoder.encode("北京示例", "GB18030")
     assertEquals("北京示例", parser.smartUrlDecode(encoded))
   }
 
@@ -228,5 +247,72 @@ class LicenseFieldParserTest {
     val domicileResult = parser.parseQrContent(domicileOnly)
     assertTrue(domicileResult is ParseResult.Success)
     assertEquals("", (domicileResult as ParseResult.Success).fields.businessPlace)
+  }
+
+  @Test
+  fun `expiry date is extracted separately and excluded from orderedItems`() = runTest {
+    val json =
+      """
+      {
+        "企业名称": "测试食品厂",
+        "有效日期": "2021年05月01日至2023年04月30日"
+      }
+      """.trimIndent()
+
+    val result = parser.parseQrContent(json)
+    assertTrue(result is ParseResult.Success)
+    val fields = (result as ParseResult.Success).fields
+    assertEquals("2021年05月01日至2023年04月30日", fields.expiryDate)
+    assertEquals(5, fields.orderedItems().size)
+    assertFalse(fields.orderedItems().any { it.value.contains("2023") })
+
+    val status = fields.checkExpiryStatus(LocalDate.of(2026, 12, 18))
+    assertEquals(ExpiryCheckStatus.Expired(LocalDate.of(2023, 4, 30)), status)
+  }
+
+  @Test
+  fun `checkExpiryStatus detects valid, expired, long term, and missing dates`() {
+    val today = LocalDate.of(2026, 12, 18)
+
+    assertEquals(
+      ExpiryCheckStatus.Expired(LocalDate.of(2026, 12, 17)),
+      LicenseFields(expiryDate = "2026-12-17").checkExpiryStatus(today),
+    )
+    assertEquals(
+      ExpiryCheckStatus.Valid(LocalDate.of(2026, 12, 18)),
+      LicenseFields(expiryDate = "2026-12-18").checkExpiryStatus(today),
+    )
+    assertEquals(
+      ExpiryCheckStatus.Valid(LocalDate.of(2030, 1, 1)),
+      LicenseFields(expiryDate = "2030/01/01").checkExpiryStatus(today),
+    )
+    assertEquals(
+      ExpiryCheckStatus.LongTerm,
+      LicenseFields(expiryDate = "长期").checkExpiryStatus(today),
+    )
+    assertEquals(
+      ExpiryCheckStatus.Missing,
+      LicenseFields(expiryDate = " ").checkExpiryStatus(today),
+    )
+  }
+
+  @Test
+  fun `two-line H5 snapshot extracts expiry date without confusing adjacent labels`() {
+    val snapshot =
+      """
+      {
+        "text": "企业名称\n杭州测试有限公司\n有效期至\n2025年06月30日\n许可证编号\nSC10133010000123",
+        "pairs": []
+      }
+      """.trimIndent()
+
+    val (fields, _) = parser.extractFromRenderedWebSnapshot(snapshot)
+    assertEquals("杭州测试有限公司", fields.companyName)
+    assertEquals("2025年06月30日", fields.expiryDate)
+    assertEquals("SC10133010000123", fields.licenseNo)
+    assertEquals(
+      ExpiryCheckStatus.Expired(LocalDate.of(2025, 6, 30)),
+      fields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
+    )
   }
 }
