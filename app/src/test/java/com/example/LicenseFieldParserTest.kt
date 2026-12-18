@@ -203,4 +203,30 @@ class LicenseFieldParserTest {
     assertFalse(fields.hasAnyField)
     assertEquals("", text)
   }
+
+  @Test
+  fun `production address maps to business place while domicile is excluded`() = runTest {
+    val json =
+      """
+      {
+        "生产者名称": "广东示例食品有限公司",
+        "住所": "广东省广州市越秀区旧址1号",
+        "生产地址": "广东省佛山市南海区工厂路88号"
+      }
+      """.trimIndent()
+    val result = parser.parseQrContent(json)
+    assertTrue(result is ParseResult.Success)
+    assertEquals("广东省佛山市南海区工厂路88号", (result as ParseResult.Success).fields.businessPlace)
+
+    val domicileOnly =
+      """
+      {
+        "企业名称": "测试企业",
+        "住所": "北京市东城区测试路10号"
+      }
+      """.trimIndent()
+    val domicileResult = parser.parseQrContent(domicileOnly)
+    assertTrue(domicileResult is ParseResult.Success)
+    assertEquals("", (domicileResult as ParseResult.Success).fields.businessPlace)
+  }
 }

@@ -348,10 +348,12 @@ class LicenseFieldParser(
           LicenseFieldType.LEGAL_PERSON to listOf("法定代表人", "法人代表"),
           LicenseFieldType.PERSON_IN_CHARGE to listOf("主要负责人", "负责人"),
           LicenseFieldType.LICENSE_NO to listOf("许可证编号", "许可证号"),
-          LicenseFieldType.BUSINESS_PLACE to listOf("经营场所", "经营地址", "注册地址", "住所"),
+          LicenseFieldType.BUSINESS_PLACE to listOf("经营场所", "生产地址", "经营地址", "注册地址"),
         )
       val stopPattern =
-        allAliases.flatMap { it.second }.sortedByDescending { it.length }.joinToString("|")
+        (allAliases.flatMap { it.second } + listOf("住所"))
+          .sortedByDescending { it.length }
+          .joinToString("|")
       for ((type, labels) in allAliases) {
         if (result.valueFor(type).isNotBlank()) continue
         for (label in labels) {
@@ -621,19 +623,20 @@ class LicenseFieldParser(
       normalized in
         setOf(
           "经营场所",
+          "生产地址",
           "经营地址",
           "场所",
           "营业场所",
           "注册地址",
-          "住所",
           "企业地址",
           "地址",
           "businessplace",
           "businessaddress",
+          "productionaddress",
+          "productionplace",
           "address",
-          "domicile",
-          "dom",
           "jycs",
+          "scdz",
         ) -> LicenseFieldType.BUSINESS_PLACE
 
       normalized.contains("统一社会信用代码") || normalized.contains("社会信用代码") ->
@@ -646,7 +649,10 @@ class LicenseFieldParser(
         normalized.contains("生产者名称") ||
         normalized.contains("公司名称") ->
         LicenseFieldType.COMPANY_NAME
-      normalized.contains("经营场所") || normalized.contains("经营地址") ->
+      normalized.contains("住所") || normalized.contains("domicile") -> null
+      normalized.contains("经营场所") ||
+        normalized.contains("生产地址") ||
+        normalized.contains("经营地址") ->
         LicenseFieldType.BUSINESS_PLACE
 
       else -> null
