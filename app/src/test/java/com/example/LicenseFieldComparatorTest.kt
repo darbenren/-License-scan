@@ -1,0 +1,85 @@
+package com.example
+
+import com.example.model.LicenseFieldComparator
+import com.example.model.LicenseFields
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LicenseFieldComparatorTest {
+
+  @Test
+  fun `identical fields with minor whitespace or date format differences are consistent`() {
+    val top =
+      LicenseFields(
+        companyName = "北京示例科技有限公司",
+        creditCode = "91110108MA01234567",
+        legalPerson = "张三",
+        licenseNo = "JY11108010001234",
+        businessPlace = "北京市海淀区中关村大街1号",
+        expiryDate = "2021年05月01日至2028年04月30日",
+      )
+    val bottom =
+      LicenseFields(
+        companyName = "北京示例科技有限公司 ",
+        creditCode = "91110108MA01234567",
+        legalPerson = "张 三",
+        licenseNo = "JY11108010001234",
+        businessPlace = "北京市海淀区中关村大街1号",
+        expiryDate = "2028-04-30",
+      )
+
+    val result = LicenseFieldComparator.compare(top, bottom)
+    assertTrue(result.isConsistent)
+    assertTrue(result.diffs.isEmpty())
+    assertTrue(result.copyableDiffs.isEmpty())
+  }
+
+  @Test
+  fun `different copyable fields are reported and included in copyableDiffs`() {
+    val top =
+      LicenseFields(
+        companyName = "旧企业名称",
+        creditCode = "91110108MA01234567",
+        legalPerson = "张三",
+        licenseNo = "JY11108010001234",
+        businessPlace = "旧地址1号",
+      )
+    val bottom =
+      LicenseFields(
+        companyName = "新企业名称",
+        creditCode = "91110108MA01234567",
+        legalPerson = "张三",
+        licenseNo = "JY11108010001234",
+        businessPlace = "新地址2号",
+      )
+
+    val result = LicenseFieldComparator.compare(top, bottom)
+    assertFalse(result.isConsistent)
+    assertEquals(2, result.diffs.size)
+    assertEquals(listOf("企业名称", "经营场所"), result.copyableDiffs.map { it.label })
+    assertEquals(listOf("新企业名称", "新地址2号"), result.copyableDiffs.map { it.bottomValue })
+  }
+
+  @Test
+  fun `different expiry date marks inconsistent but excludes expiry from copyableDiffs`() {
+    val top = LicenseFields(companyName = "示例企业", expiryDate = "2025-06-30")
+    val bottom = LicenseFields(companyName = "示例企业", expiryDate = "2029-12-31")
+
+    val result = LicenseFieldComparator.compare(top, bottom)
+    assertFalse(result.isConsistent)
+    assertEquals(1, result.diffs.size)
+    assertTrue(result.diffs[0].isExpiryDate)
+    assertTrue(result.copyableDiffs.isEmpty())
+  }
+
+  @Test
+  fun `blank field in bottom extraction does not trigger false mismatch`() {
+    val top = LicenseFields(companyName = "示例企业", legalPerson = "张三")
+    val bottom = LicenseFields(companyName = "示例企业")
+
+    val result = LicenseFieldComparator.compare(top, bottom)
+    assertTrue(result.isConsistent)
+  }
+}

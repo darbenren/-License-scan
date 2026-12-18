@@ -18,7 +18,12 @@ import com.example.data.QrCodeScanner
 import com.example.data.TempPhotoHandle
 import com.example.data.WebExtractResult
 import android.webkit.WebSettings
+import android.webkit.WebView
 import java.io.File
+import com.example.data.LicenseExtractionHub
+import com.example.model.ExpiryCheckStatus
+import com.example.model.LicenseComparisonResult
+import com.example.model.LicenseFieldComparator
 import com.example.model.LicenseFieldItem
 import com.example.model.LicenseFields
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +68,11 @@ data class ScannerUiState(
   val totalCopySteps: Int = 0,
   val dialogMessage: String? = null,
   val warningBanner: String? = null,
+  val isComparing: Boolean = false,
+  val isOverlayRunning: Boolean = false,
+  val overlayStatus: String? = null,
+  val comparisonResult: LicenseComparisonResult? = null,
+  val showCompareSheet: Boolean = false,
 ) {
   val isBusy: Boolean
     get() = stage != ProcessingStage.Idle
@@ -103,6 +113,36 @@ class LicenseScannerViewModel(
     // Warm up Chromium WebView engine in background once so first URL QR scan skips cold start
     viewModelScope.launch(Dispatchers.IO) {
       runCatching { WebSettings.getDefaultUserAgent(getApplication()) }
+    }
+    // Keep MainScreen synchronized with FloatingOverlayService and ACTION_SEND share intents
+    viewModelScope.launch {
+      LicenseExtractionHub.state.collect { hub ->
+        _uiState.update { current ->
+          val shouldSyncTop =
+            hub.lastTopFields != null &&
+              hub.lastTopFields.hasAnyData &&
+              (hub.lastTopFields != current.fields ||
+                hub.lastTopRawQr != current.rawQrContent)
+          current.copy(
+            isOverlayRunning = hub.isOverlayRunning,
+            overlayStatus = hub.lastOverlayStatus,
+            comparisonResult = hub.lastComparison,
+            fields = if (shouldSyncTop) hub.lastTopFields else current.fields,
+            rawQrContent = if (shouldSyncTop) hub.lastTopRawQr else current.rawQrContent,
+            sourceType = if (shouldSyncTop) hub.lastTopSourceType else current.sourceType,
+            hasResult = if (shouldSyncTop) true else current.hasResult,
+          )
+        }
+        if (hub.pendingOpenCompareNonce > 0L) {
+          LicenseExtractionHub.consumeOpenCompareSheet()
+          _uiState.update { it.copy(showCompareSheet = true) }
+        }
+        val shared = hub.pendingSharedText
+        if (!shared.isNullOrBlank() && hub.pendingSharedNonce > 0L) {
+          LicenseExtractionHub.consumeSharedText()
+          compareWithInput(shared)
+        }
+      }
     }
   }
 
@@ -284,6 +324,13 @@ class LicenseScannerViewModel(
 
     when (parseResult) {
       is ParseResult.Success -> {
+        val isExpired = parseResult.fields.checkExpiryStatus() is ExpiryCheckStatus.Expired
+        LicenseExtractionHub.recordTopExtraction(
+          fields = parseResult.fields,
+          rawQr = parseResult.rawContent,
+          sourceType = parseResult.sourceType,
+          isExpired = isExpired,
+        )
         _uiState.update {
           it.copy(
             stage = ProcessingStage.Idle,
@@ -407,9 +454,95 @@ class LicenseScannerViewModel(
     _uiState.update { it.copy(dialogMessage = message) }
   }
 
+  fun openCompareSheet() {
+    _uiState.update { it.copy(showCompareSheet = true) }
+  }
+
+  fun dismissCompareSheet() {
+    _uiState.update { it.copy(showCompareSheet = false) }
+  }
+
+  fun clearComparison() {
+    LicenseExtractionHub.clearComparison()
+  }
+
+  fun compareWithInput(rawInput: String) {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) return
+    val topFields = _uiState.value.fields.takeIf { it.hasAnyData } ?: LicenseExtractionHub.state.value.lastTopFields
+    if (topFields == null || !topFields.hasAnyData) {
+      _events.tryEmit(ScannerEvent.ShowToast("请先扫描二维码提取基准内容"))
+      return
+    }
+    _uiState.update { it.copy(showCompareSheet = false, isComparing = true) }
+    viewModelScope.launch {
+      try {
+        val context = getApplication<Application>()
+        val (bottomFields, sourceLabel) =
+          if (fieldParser.isHttpUrl(trimmed)) {
+            when (val webResult = webPageExtractor.extractFromUrl(context, trimmed)) {
+              is WebExtractResult.Extracted -> {
+                webResult.fields.mergeMissingFrom(fieldParser.extractFromUrlQuery(trimmed)) to "网页DOM与下拉项"
+              }
+              is WebExtractResult.Failed -> {
+                fieldParser.extractFromUrlQuery(trimmed) to "链接参数"
+              }
+            }
+          } else {
+            fieldParser.extractFromPlainText(trimmed)
+              .mergeMissingFrom(fieldParser.extractFromResponseBody(trimmed)) to "粘贴/分享文本"
+          }
+        applyComparisonResult(topFields, bottomFields, sourceLabel)
+      } finally {
+        _uiState.update { it.copy(isComparing = false) }
+      }
+    }
+  }
+
+  fun compareWithWebView(webView: WebView) {
+    val topFields = _uiState.value.fields.takeIf { it.hasAnyData } ?: LicenseExtractionHub.state.value.lastTopFields
+    if (topFields == null || !topFields.hasAnyData) {
+      _events.tryEmit(ScannerEvent.ShowToast("请先扫描二维码提取基准内容"))
+      return
+    }
+    _uiState.update { it.copy(isComparing = true) }
+    viewModelScope.launch {
+      try {
+        val (bottomFields, _) = webPageExtractor.extractFromLiveWebView(webView)
+        _uiState.update { it.copy(showCompareSheet = false) }
+        applyComparisonResult(topFields, bottomFields, "内置网页全量DOM")
+      } finally {
+        _uiState.update { it.copy(isComparing = false) }
+      }
+    }
+  }
+
+  private suspend fun applyComparisonResult(
+    topFields: LicenseFields,
+    bottomFields: LicenseFields,
+    sourceLabel: String,
+  ) {
+    if (!bottomFields.hasAnyData) {
+      _events.tryEmit(ScannerEvent.ShowToast("未从中提取到可对比的证照字段"))
+      return
+    }
+    val comparison = LicenseFieldComparator.compare(topFields, bottomFields, sourceLabel)
+    LicenseExtractionHub.recordComparison(comparison)
+    if (comparison.isConsistent) {
+      _events.tryEmit(ScannerEvent.ShowToast("核验一致，未执行复制"))
+    } else {
+      val copyPairs = comparison.copyableDiffs.map { it.label to it.bottomValue }
+      if (copyPairs.isNotEmpty()) {
+        _events.tryEmit(ScannerEvent.ShowToast("发现 ${comparison.diffs.size} 项不一致，已复制不同项"))
+        LicenseExtractionHub.copyPairsSequentially(getApplication(), copyPairs)
+      } else {
+        _events.tryEmit(ScannerEvent.ShowToast("发现有效日期不一致（仅核验不复制）"))
+      }
+    }
+  }
+
   private fun writeToClipboard(label: String, value: String) {
-    val clip = ClipData.newPlainText(label, value)
-    clipboardManager.setPrimaryClip(clip)
+    LicenseExtractionHub.writeFieldToClipboard(getApplication(), label, value)
   }
 
   override fun onCleared() {

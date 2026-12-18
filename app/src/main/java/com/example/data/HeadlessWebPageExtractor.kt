@@ -247,6 +247,19 @@ class HeadlessWebPageExtractor(
     }
   }
 
+  /** Extracts full DOM text and dropdown/form pairs from an already-displayed WebView. */
+  suspend fun extractFromLiveWebView(webView: WebView): Pair<LicenseFields, String> {
+    val snapshot =
+      withContext(Dispatchers.Main) {
+        evaluateDomSnapshot(webView)
+      }
+    return if (!snapshot.isNullOrBlank()) {
+      fieldParser.extractFromRenderedWebSnapshot(snapshot)
+    } else {
+      LicenseFields() to ""
+    }
+  }
+
   private suspend fun evaluateDomSnapshot(webView: WebView): String? =
     suspendCancellableCoroutine { continuation ->
       webView.evaluateJavascript(EXTRACTION_SCRIPT) { rawResult ->
@@ -336,13 +349,68 @@ class HeadlessWebPageExtractor(
             for (var n = 0; n < labels.length; n++) {
               var next = labels[n].nextElementSibling;
               if (next) {
-                var lk = (labels[n].innerText || "").trim();
-                var lv = (next.innerText || "").trim();
+                var lk = (labels[n].innerText || labels[n].textContent || "").trim();
+                var lv = (next.innerText || next.textContent || "").trim();
                 if (lk && lv && lk.length <= 20 && lv.length <= 200) {
                   pairs.push([lk, lv]);
                 }
               }
             }
+            var selects = doc.querySelectorAll("select");
+            for (var s = 0; s < selects.length; s++) {
+              var sel = selects[s];
+              var selectedText = "";
+              if (sel.selectedIndex >= 0 && sel.options && sel.options[sel.selectedIndex]) {
+                selectedText = (sel.options[sel.selectedIndex].text || sel.value || "").trim();
+              }
+              if (selectedText) {
+                var sk = findControlLabel(doc, sel);
+                if (sk) {
+                  pairs.push([sk, selectedText]);
+                  texts.push(sk + "：" + selectedText);
+                } else {
+                  texts.push(selectedText);
+                }
+              }
+            }
+            var inputs = doc.querySelectorAll("input:not([type='hidden']):not([type='password']):not([type='checkbox']):not([type='radio']), textarea");
+            for (var p = 0; p < inputs.length; p++) {
+              var inp = inputs[p];
+              var iv = (inp.value || "").trim();
+              if (iv) {
+                var ik = findControlLabel(doc, inp);
+                if (ik) {
+                  pairs.push([ik, iv]);
+                }
+              }
+            }
+            var details = doc.querySelectorAll("details");
+            for (var d = 0; d < details.length; d++) {
+              var dText = (details[d].textContent || "").trim();
+              if (dText) texts.push(dText);
+            }
+          }
+
+          function findControlLabel(doc, el) {
+            if (!el) return "";
+            if (el.id) {
+              var lbl = doc.querySelector("label[for='" + el.id.replace(/'/g, "\\'") + "']");
+              if (lbl) {
+                var lt = (lbl.innerText || lbl.textContent || "").trim();
+                if (lt) return lt;
+              }
+            }
+            var prev = el.previousElementSibling;
+            if (prev) {
+              var pt = (prev.innerText || prev.textContent || "").trim();
+              if (pt && pt.length <= 24) return pt;
+            }
+            var td = el.closest && el.closest("td");
+            if (td && td.previousElementSibling) {
+              var tht = (td.previousElementSibling.innerText || td.previousElementSibling.textContent || "").trim();
+              if (tht && tht.length <= 24) return tht;
+            }
+            return (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.name || "").trim();
           }
 
           collectFromDoc(document);

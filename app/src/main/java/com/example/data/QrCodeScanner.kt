@@ -58,6 +58,17 @@ class QrCodeScanner {
       fullResult?.trim()?.takeIf(String::isNotBlank)
     }
 
+  /** Scans a QR code directly from an in-memory Bitmap (used by screen capture overlay). */
+  suspend fun scanBitmap(bitmap: android.graphics.Bitmap): String? =
+    withContext(Dispatchers.IO) {
+      if (bitmap.isRecycled) return@withContext null
+      runCatching {
+          val inputImage = InputImage.fromBitmap(bitmap, 0)
+          processImage(inputImage)?.trim()?.takeIf(String::isNotBlank)
+        }
+        .getOrNull()
+    }
+
   private suspend fun processImage(image: InputImage): String? =
     suspendCancellableCoroutine { continuation ->
       scanner

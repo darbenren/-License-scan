@@ -69,4 +69,34 @@
     <string name="cd_active_indicator">当前正在剪贴板中的字段</string>
     <string name="cd_permission_status">权限状态图标</string>
     <string name="cd_clear_error">关闭提示</string>
+
+    <string name="overlay_notification_channel">悬浮核验控制</string>
+    <string name="overlay_notification_title">证照扫码三键浮窗运行中</string>
+    <string name="overlay_notification_text">上：屏幕扫码复制 · 中：返回软件 · 下：网页/文本对比</string>
+    <string name="overlay_action_stop">关闭浮窗</string>
+    <string name="overlay_btn_top">扫</string>
+    <string name="overlay_btn_middle">回</string>
+    <string name="overlay_btn_bottom">比</string>
+    <string name="cd_overlay_top">上按钮：扫描屏幕二维码并提取复制</string>
+    <string name="cd_overlay_middle">中按钮：返回证照扫码软件</string>
+    <string name="cd_overlay_bottom">下按钮：提取并对比核验</string>
+
+    <string name="overlay_card_title">三键悬浮窗快捷核验</string>
+    <string name="overlay_card_desc">上：屏幕扫码复制（过期闪红） · 中：回到软件 · 下：对比核验（不同闪红并复制）</string>
+    <string name="overlay_card_running">浮窗已开启</string>
+    <string name="overlay_card_stopped">浮窗未开启</string>
+    <string name="action_start_overlay">开启三键浮窗</string>
+    <string name="action_stop_overlay">关闭浮窗</string>
+    <string name="action_open_compare">网页/文本对比</string>
+    <string name="action_extract_compare">提取并对比</string>
+    <string name="action_load_url">打开网页</string>
+    <string name="compare_dialog_title">核验对比（免OCR）</string>
+    <string name="compare_tab_paste">粘贴链接或文本</string>
+    <string name="compare_tab_browser">内置网页全量提取</string>
+    <string name="compare_paste_hint">粘贴网页链接（自动读取完整页面与下拉框）或证照文本内容</string>
+    <string name="compare_url_hint">输入或粘贴 http/https 网页地址</string>
+    <string name="compare_consistent_title">核验一致</string>
+    <string name="compare_consistent_desc">对比内容与上按钮提取结果一致，未执行复制。</string>
+    <string name="compare_diff_title">发现 %1$d 项不一致</string>
+    <string name="compare_diff_copied_hint">已将不同的可复制字段写入剪贴板（有效日期仅核验不复制）。</string>
 </resources>

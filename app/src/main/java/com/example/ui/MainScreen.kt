@@ -1,9 +1,13 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,6 +94,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldItem
+import com.example.overlay.FloatingOverlayService
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -183,6 +188,71 @@ fun MainScreen(
     }
   }
 
+  val overlayDeniedMessage = stringResource(R.string.overlay_card_stopped)
+  val mediaProjectionLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+      val data = result.data
+      if (result.resultCode == Activity.RESULT_OK && data != null) {
+        FloatingOverlayService.start(context, result.resultCode, data)
+      } else {
+        Toast.makeText(context, overlayDeniedMessage, Toast.LENGTH_SHORT).show()
+      }
+    }
+
+  val requestMediaProjection: () -> Unit = {
+    val projectionManager =
+      context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+    mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+  }
+
+  val overlayPermissionLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+      if (Settings.canDrawOverlays(context)) {
+        requestMediaProjection()
+      }
+    }
+
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.RequestPermission()
+    ) {
+      if (Settings.canDrawOverlays(context)) {
+        requestMediaProjection()
+      } else {
+        val intent =
+          Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+          )
+        overlayPermissionLauncher.launch(intent)
+      }
+    }
+
+  val onToggleOverlayClick: () -> Unit = {
+    if (uiState.isOverlayRunning) {
+      FloatingOverlayService.stop(context)
+    } else if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+    ) {
+      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    } else if (!Settings.canDrawOverlays(context)) {
+      val intent =
+        Intent(
+          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+          Uri.parse("package:${context.packageName}"),
+        )
+      overlayPermissionLauncher.launch(intent)
+    } else {
+      requestMediaProjection()
+    }
+  }
+
   Scaffold(
     modifier = Modifier.fillMaxSize(),
     containerColor = MaterialTheme.colorScheme.background,
@@ -273,6 +343,22 @@ fun MainScreen(
             bitmap = uiState.previewBitmap,
             savedToGallery = uiState.savedToGallery,
             sourceType = uiState.sourceType,
+          )
+        }
+
+        FloatingOverlayControlCard(
+          isOverlayRunning = uiState.isOverlayRunning,
+          isComparing = uiState.isComparing,
+          overlayStatus = uiState.overlayStatus,
+          hasBaselineFields = uiState.hasResult,
+          onToggleOverlay = onToggleOverlayClick,
+          onOpenCompare = { viewModel.openCompareSheet() },
+        )
+
+        uiState.comparisonResult?.let { comparison ->
+          ComparisonResultCard(
+            result = comparison,
+            onDismiss = { viewModel.clearComparison() },
           )
         }
 
@@ -396,6 +482,17 @@ fun MainScreen(
           Text(stringResource(R.string.action_open_settings))
         }
       },
+    )
+  }
+
+  if (uiState.showCompareSheet) {
+    val initialUrl =
+      uiState.rawQrContent?.takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty()
+    CompareSheetDialog(
+      initialUrl = initialUrl,
+      onDismiss = { viewModel.dismissCompareSheet() },
+      onCompareTextOrUrl = { input -> viewModel.compareWithInput(input) },
+      onCompareWebView = { webView -> viewModel.compareWithWebView(webView) },
     )
   }
 }
