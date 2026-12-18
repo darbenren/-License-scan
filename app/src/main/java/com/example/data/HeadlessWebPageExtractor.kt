@@ -231,6 +231,7 @@ class HeadlessWebPageExtractor(
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        defaultTextEncodingName = "UTF-8"
         loadsImagesAutomatically = false
         blockNetworkImage = true
         cacheMode = WebSettings.LOAD_DEFAULT
@@ -254,16 +255,28 @@ class HeadlessWebPageExtractor(
           continuation.resume(null)
           return@evaluateJavascript
         }
-        continuation.resume(decodeJsString(rawResult))
+        val normalized = normalizeEvaluatedJson(rawResult)
+        continuation.resume(normalized)
       }
     }
 
-  private fun decodeJsString(jsLiteral: String): String {
-    return try {
-      JSONObject("{\"v\":$jsLiteral}").optString("v", "")
-    } catch (_: Exception) {
-      jsLiteral.trim().removeSurrounding("\"")
+  private fun normalizeEvaluatedJson(rawResult: String): String? {
+    val trimmed = rawResult.trim()
+    if (trimmed.isEmpty() || trimmed == "null") return null
+    // When JS returns an object directly, evaluateJavascript returns a single valid JSON object string
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      return trimmed
     }
+    // Compatibility fallback if a WebView version wraps the result as a JSON string literal
+    if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+      return try {
+        val unwrapped = JSONObject("{\"v\":$trimmed}").optString("v", "")
+        unwrapped.takeIf { it.trim().startsWith("{") }
+      } catch (_: Exception) {
+        null
+      }
+    }
+    return null
   }
 
   private fun isAllowedScheme(uri: Uri): Boolean {
@@ -341,12 +354,13 @@ class HeadlessWebPageExtractor(
             } catch (e) {}
           }
 
-          return JSON.stringify({
+          // Return a plain JS object so Chromium serializes it once to clean UTF-8 JSON (avoiding double-encoding)
+          return {
             text: texts.join("\n"),
             pairs: pairs
-          });
+          };
         } catch (err) {
-          return "";
+          return null;
         }
       })();
       """.trimIndent()

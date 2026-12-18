@@ -177,4 +177,30 @@ class LicenseFieldParserTest {
     val fields = (result as ParseResult.Success).fields
     assertEquals("江苏示例食品有限公司", fields.companyName)
   }
+
+  @Test
+  fun `decodeResponseBytes handles GBK Chinese HTML without charset header`() {
+    val gbkHtml = "<html><body>企业名称：山东示例食品厂</body></html>"
+    val bytes = gbkHtml.toByteArray(java.nio.charset.Charset.forName("GB18030"))
+    val decoded = parser.decodeResponseBytes(bytes, headerCharset = null)
+    assertTrue(decoded.contains("企业名称：山东示例食品厂"))
+  }
+
+  @Test
+  fun `decodeHtmlEntities handles decimal and hex numeric entities`() {
+    assertEquals("企业", parser.decodeHtmlEntities("&#20225;&#x4e1a;"))
+  }
+
+  @Test
+  fun `smartUrlDecode handles GBK percent-encoded Chinese query params`() {
+    val encoded = java.net.URLEncoder.encode("北京示例", "GB18030")
+    assertEquals("北京示例", parser.smartUrlDecode(encoded))
+  }
+
+  @Test
+  fun `malformed JSON snapshot returns empty instead of escaped garbage`() {
+    val (fields, text) = parser.extractFromRenderedWebSnapshot("""{\"text\":\"broken\"""")
+    assertFalse(fields.hasAnyField)
+    assertEquals("", text)
+  }
 }

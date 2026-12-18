@@ -7,6 +7,10 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -14,6 +18,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Offline QR code scanner backed exclusively by ML Kit Barcode Scanning (no OCR fallback).
+ * Safely handles GBK/GB2312/GB18030-encoded Chinese QR codes when rawValue contains replacement chars.
  */
 class QrCodeScanner {
 
@@ -58,7 +63,7 @@ class QrCodeScanner {
       scanner
         .process(image)
         .addOnSuccessListener { barcodes ->
-          val value = barcodes.firstNotNullOfOrNull { it.rawValue?.takeIf(String::isNotBlank) }
+          val value = barcodes.firstNotNullOfOrNull { decodeBarcodeText(it) }
           if (continuation.isActive) {
             continuation.resume(value)
           }
@@ -69,6 +74,42 @@ class QrCodeScanner {
           }
         }
     }
+
+  private fun decodeBarcodeText(barcode: Barcode): String? {
+    val rawValue = barcode.rawValue?.takeIf(String::isNotBlank)
+    val rawBytes = barcode.rawBytes
+
+    // If rawValue already looks clean (no UTF-8 replacement character), use it directly
+    if (rawValue != null && !rawValue.contains('\uFFFD')) {
+      return rawValue
+    }
+
+    // For legacy Chinese QR codes encoded in GBK/GB2312/GB18030 without ECI headers
+    if (rawBytes != null && rawBytes.isNotEmpty()) {
+      val utf8 = decodeStrict(rawBytes, StandardCharsets.UTF_8)
+      if (!utf8.isNullOrBlank()) return utf8
+      val gb18030 = runCatching { Charset.forName("GB18030") }.getOrNull()
+      if (gb18030 != null) {
+        val gbkText = decodeStrict(rawBytes, gb18030)
+        if (!gbkText.isNullOrBlank()) return gbkText
+      }
+    }
+
+    return rawValue
+  }
+
+  private fun decodeStrict(bytes: ByteArray, charset: Charset): String? {
+    return try {
+      charset
+        .newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+        .toString()
+    } catch (_: Exception) {
+      null
+    }
+  }
 
   fun close() {
     runCatching { scanner.close() }

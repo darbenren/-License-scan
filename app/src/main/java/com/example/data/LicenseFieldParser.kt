@@ -5,6 +5,9 @@ import com.example.model.LicenseFields
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -147,8 +150,8 @@ class LicenseFieldParser(
         result = result.mergeMissingFrom(extractFromPlainText(pageText))
       }
     } catch (_: Exception) {
-      pageText = snapshotJson
-      result = extractFromPlainText(snapshotJson)
+      // Never parse raw malformed JSON wrapper strings as plain text (prevents escaped garbage in clipboard)
+      return LicenseFields() to ""
     }
 
     return result to pageText
@@ -375,8 +378,8 @@ class LicenseFieldParser(
       for (pair in rawQuery.split("&")) {
         val parts = pair.split("=", limit = 2)
         if (parts.size == 2) {
-          val key = URLDecoder.decode(parts[0], StandardCharsets.UTF_8.name())
-          val value = URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()).trim()
+          val key = smartUrlDecode(parts[0])
+          val value = smartUrlDecode(parts[1]).trim()
           if (value.isNotEmpty()) {
             val type = matchFieldType(key)
             if (type != null) {
@@ -389,6 +392,15 @@ class LicenseFieldParser(
     } catch (_: Exception) {
       LicenseFields()
     }
+  }
+
+  internal fun smartUrlDecode(raw: String): String {
+    val utf8Decoded =
+      runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrNull()
+    if (utf8Decoded != null && !utf8Decoded.contains('\uFFFD')) {
+      return utf8Decoded
+    }
+    return runCatching { URLDecoder.decode(raw, "GB18030") }.getOrDefault(utf8Decoded ?: raw)
   }
 
   private suspend fun fetchUrlBody(url: String): Result<String> =
@@ -409,10 +421,64 @@ class LicenseFieldParser(
           if (!response.isSuccessful) {
             throw IOException("HTTP ${response.code}")
           }
-          response.body?.string() ?: throw IOException("响应内容为空")
+          val body = response.body ?: throw IOException("响应内容为空")
+          val bytes = body.bytes()
+          val headerCharset = body.contentType()?.charset()
+          decodeResponseBytes(bytes, headerCharset)
         }
       }
     }
+
+  internal fun decodeResponseBytes(bytes: ByteArray, headerCharset: Charset?): String {
+    if (bytes.isEmpty()) return ""
+
+    // 1. Respect explicit HTTP Content-Type charset if valid
+    if (headerCharset != null) {
+      val decoded = decodeStrict(bytes, headerCharset)
+      if (decoded != null) return decoded
+    }
+
+    // 2. Check HTML <meta charset="..."> or http-equiv Content-Type inside first 2KB ASCII header
+    val probe = String(bytes, 0, minOf(bytes.size, 2048), StandardCharsets.ISO_8859_1)
+    val metaCharsetName =
+      Regex("""charset\s*=\s*["']?([a-zA-Z0-9_\-]+)""", RegexOption.IGNORE_CASE)
+        .find(probe)
+        ?.groupValues
+        ?.getOrNull(1)
+    if (!metaCharsetName.isNullOrBlank()) {
+      val metaCharset = runCatching { Charset.forName(metaCharsetName) }.getOrNull()
+      if (metaCharset != null) {
+        val decoded = decodeStrict(bytes, metaCharset)
+        if (decoded != null) return decoded
+      }
+    }
+
+    // 3. Strict UTF-8 check
+    val utf8 = decodeStrict(bytes, StandardCharsets.UTF_8)
+    if (utf8 != null) return utf8
+
+    // 4. Fallback to GB18030 (superset of GBK and GB2312) for legacy Chinese gov license pages
+    val gb18030 = runCatching { Charset.forName("GB18030") }.getOrNull()
+    if (gb18030 != null) {
+      val gbkText = decodeStrict(bytes, gb18030)
+      if (gbkText != null) return gbkText
+    }
+
+    return String(bytes, StandardCharsets.UTF_8)
+  }
+
+  private fun decodeStrict(bytes: ByteArray, charset: Charset): String? {
+    return try {
+      charset
+        .newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+        .toString()
+    } catch (_: Exception) {
+      null
+    }
+  }
 
   private fun stripHtmlToLines(html: String): String {
     val withoutScripts =
@@ -433,15 +499,36 @@ class LicenseFieldParser(
     return decodeHtmlEntities(stripped).replace(Regex("""\s+"""), " ").trim()
   }
 
-  private fun decodeHtmlEntities(text: String): String =
-    text
-      .replace("&nbsp;", " ")
-      .replace("&amp;", "&")
-      .replace("&lt;", "<")
-      .replace("&gt;", ">")
-      .replace("&quot;", "\"")
-      .replace("&#39;", "'")
-      .replace("&apos;", "'")
+  internal fun decodeHtmlEntities(text: String): String {
+    val named =
+      text
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+    // Decode hex numeric HTML entities (e.g. &#x4f01;)
+    val hexDecoded =
+      Regex("""&#[xX]([0-9a-fA-F]+);""").replace(named) { match ->
+        val codePoint = match.groupValues[1].toIntOrNull(16)
+        if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+          String(Character.toChars(codePoint))
+        } else {
+          match.value
+        }
+      }
+    // Decode decimal numeric HTML entities (e.g. &#20225;)
+    return Regex("""&#([0-9]+);""").replace(hexDecoded) { match ->
+      val codePoint = match.groupValues[1].toIntOrNull(10)
+      if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+        String(Character.toChars(codePoint))
+      } else {
+        match.value
+      }
+    }
+  }
 
   internal fun matchFieldType(rawKey: String): LicenseFieldType? {
     val normalized =
@@ -566,17 +653,30 @@ class LicenseFieldParser(
     }
   }
 
-  private fun LicenseFields.withIfBlank(type: LicenseFieldType, value: String): LicenseFields =
-    when (type) {
-      LicenseFieldType.COMPANY_NAME -> if (companyName.isBlank()) copy(companyName = value) else this
-      LicenseFieldType.CREDIT_CODE -> if (creditCode.isBlank()) copy(creditCode = value) else this
-      LicenseFieldType.LEGAL_PERSON -> if (legalPerson.isBlank()) copy(legalPerson = value) else this
+  private fun cleanFieldValue(raw: String): String {
+    return decodeHtmlEntities(raw)
+      .replace("\u200B", "")
+      .replace("\uFEFF", "")
+      .replace('\u00A0', ' ')
+      .replace(Regex("""[\r\n\t]+"""), " ")
+      .replace(Regex("""\s+"""), " ")
+      .trim()
+  }
+
+  private fun LicenseFields.withIfBlank(type: LicenseFieldType, value: String): LicenseFields {
+    val cleaned = cleanFieldValue(value)
+    if (cleaned.isEmpty()) return this
+    return when (type) {
+      LicenseFieldType.COMPANY_NAME -> if (companyName.isBlank()) copy(companyName = cleaned) else this
+      LicenseFieldType.CREDIT_CODE -> if (creditCode.isBlank()) copy(creditCode = cleaned) else this
+      LicenseFieldType.LEGAL_PERSON -> if (legalPerson.isBlank()) copy(legalPerson = cleaned) else this
       LicenseFieldType.PERSON_IN_CHARGE ->
-        if (personInCharge.isBlank()) copy(personInCharge = value) else this
-      LicenseFieldType.LICENSE_NO -> if (licenseNo.isBlank()) copy(licenseNo = value) else this
+        if (personInCharge.isBlank()) copy(personInCharge = cleaned) else this
+      LicenseFieldType.LICENSE_NO -> if (licenseNo.isBlank()) copy(licenseNo = cleaned) else this
       LicenseFieldType.BUSINESS_PLACE ->
-        if (businessPlace.isBlank()) copy(businessPlace = value) else this
+        if (businessPlace.isBlank()) copy(businessPlace = cleaned) else this
     }
+  }
 
   companion object {
     fun defaultHttpClient(): OkHttpClient =
