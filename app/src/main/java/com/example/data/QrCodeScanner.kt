@@ -23,32 +23,29 @@ class QrCodeScanner {
 
   suspend fun scanQrCode(context: Context, imageUri: Uri): String? =
     withContext(Dispatchers.IO) {
-      val directResult =
-        runCatching {
-            val inputImage = InputImage.fromFilePath(context, imageUri)
-            processImage(inputImage)
-          }
-          .getOrNull()
-
-      if (!directResult.isNullOrBlank()) {
-        return@withContext directResult.trim()
-      }
-
-      // Retry once with a downsampled oriented bitmap for ultra-high-resolution camera images
-      val scaledBitmap = PhotoStorageHelper.decodeOrientedBitmap(context, imageUri, 1800)
+      // Fast path: decode a 1600px oriented bitmap first (much faster than scanning 12-50MP raw photos)
+      val scaledBitmap = PhotoStorageHelper.decodeOrientedBitmap(context, imageUri, 1600)
       if (scaledBitmap != null) {
         try {
-          val fallbackImage = InputImage.fromBitmap(scaledBitmap, 0)
-          val fallbackResult = processImage(fallbackImage)
-          if (!fallbackResult.isNullOrBlank()) {
-            return@withContext fallbackResult.trim()
+          val fastImage = InputImage.fromBitmap(scaledBitmap, 0)
+          val fastResult = processImage(fastImage)
+          if (!fastResult.isNullOrBlank()) {
+            return@withContext fastResult.trim()
           }
         } finally {
           scaledBitmap.recycle()
         }
       }
 
-      null
+      // Fallback: full-resolution file path for very small/distant QR codes
+      val fullResult =
+        runCatching {
+            val inputImage = InputImage.fromFilePath(context, imageUri)
+            processImage(inputImage)
+          }
+          .getOrNull()
+
+      fullResult?.trim()?.takeIf(String::isNotBlank)
     }
 
   private suspend fun processImage(image: InputImage): String? =

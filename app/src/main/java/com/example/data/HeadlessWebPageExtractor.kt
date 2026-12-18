@@ -10,14 +10,16 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.model.LicenseFields
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 sealed interface WebExtractResult {
@@ -34,8 +36,8 @@ sealed interface WebExtractResult {
 
 /**
  * Loads an HTTP/HTTPS license webpage invisibly in the background using an off-screen WebView,
- * waits for JavaScript/AJAX dynamic content to render, and extracts the 6 target fields directly
- * from the rendered DOM/text without displaying the page or copying the URL itself.
+ * blocks non-text heavy assets for speed, waits for JS/AJAX content to render, and extracts the
+ * target fields directly from the rendered DOM/text.
  */
 class HeadlessWebPageExtractor(
   private val fieldParser: LicenseFieldParser,
@@ -52,9 +54,9 @@ class HeadlessWebPageExtractor(
     val mainFrameError = AtomicReference<String?>(null)
     val httpErrorCode = AtomicInteger(0)
     val lastUrl = AtomicReference(url)
+    val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     return try {
-      // Create and start loading the off-screen WebView on the main thread
       withContext(Dispatchers.Main) {
         val webView = createConfiguredWebView(context.applicationContext)
         webViewRef.set(webView)
@@ -68,6 +70,23 @@ class HeadlessWebPageExtractor(
               return !isAllowedScheme(targetUri)
             }
 
+            override fun shouldInterceptRequest(
+              view: WebView?,
+              request: WebResourceRequest?,
+            ): WebResourceResponse? {
+              val reqUri = request?.url ?: return null
+              val path = reqUri.path?.lowercase().orEmpty()
+              // Skip heavy images, fonts, and media so license text renders much faster
+              if (BLOCKED_EXTENSIONS.any { path.endsWith(it) }) {
+                return WebResourceResponse(
+                  "text/plain",
+                  "UTF-8",
+                  ByteArrayInputStream(ByteArray(0)),
+                )
+              }
+              return null
+            }
+
             override fun onPageFinished(view: WebView?, finishedUrl: String?) {
               if (!finishedUrl.isNullOrBlank()) {
                 lastUrl.set(finishedUrl)
@@ -76,6 +95,7 @@ class HeadlessWebPageExtractor(
               if (pageFinishedAtMs.get() == 0L) {
                 pageFinishedAtMs.set(System.currentTimeMillis())
               }
+              wakeSignal.trySend(Unit)
             }
 
             override fun onReceivedError(
@@ -86,6 +106,7 @@ class HeadlessWebPageExtractor(
               if (request?.isForMainFrame == true) {
                 val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "网页加载失败"
                 mainFrameError.set(desc)
+                wakeSignal.trySend(Unit)
               }
             }
 
@@ -98,6 +119,7 @@ class HeadlessWebPageExtractor(
                 val status = errorResponse?.statusCode ?: 0
                 if (status >= 400) {
                   httpErrorCode.set(status)
+                  wakeSignal.trySend(Unit)
                 }
               }
             }
@@ -112,7 +134,7 @@ class HeadlessWebPageExtractor(
       var lastChangeAtMs = startTime
 
       while (System.currentTimeMillis() - startTime < timeoutMs) {
-        delay(POLL_INTERVAL_MS)
+        withTimeoutOrNull(POLL_INTERVAL_MS) { wakeSignal.receive() }
 
         val elapsed = System.currentTimeMillis() - startTime
         val errorText = mainFrameError.get()
@@ -141,7 +163,7 @@ class HeadlessWebPageExtractor(
             bestText = text
           }
 
-          // All 6 fields extracted -> finish immediately!
+          // All 6 fields extracted -> finish immediately
           if (bestFields.isAllExtracted) {
             return WebExtractResult.Extracted(
               fields = bestFields,
@@ -161,11 +183,6 @@ class HeadlessWebPageExtractor(
               pageText = bestText,
               finalUrl = lastUrl.get(),
             )
-          }
-
-          if (finishedAt > 0L && (now - finishedAt) >= EMPTY_PAGE_WAIT_MS && !bestFields.hasAnyField && bestText.length > 20) {
-            // Keep polling until timeout in case SPA AJAX finishes late; only exit early if clearly non-license text?
-            // Safer: wait until timeout or settled partial extraction.
           }
         }
       }
@@ -191,6 +208,7 @@ class HeadlessWebPageExtractor(
     } catch (e: Exception) {
       WebExtractResult.Failed(e.message ?: "后台网页解析失败")
     } finally {
+      wakeSignal.close()
       withContext(Dispatchers.Main) {
         webViewRef.getAndSet(null)?.let { wv ->
           runCatching {
@@ -222,7 +240,6 @@ class HeadlessWebPageExtractor(
         useWideViewPort = true
         loadWithOverviewMode = true
       }
-      // Give the off-screen WebView a valid mobile layout viewport so responsive CSS/JS renders normally
       layout(0, 0, 1080, 1920)
     }
   }
@@ -235,14 +252,12 @@ class HeadlessWebPageExtractor(
           continuation.resume(null)
           return@evaluateJavascript
         }
-        val decoded = decodeJsString(rawResult)
-        continuation.resume(decoded)
+        continuation.resume(decodeJsString(rawResult))
       }
     }
 
   private fun decodeJsString(jsLiteral: String): String {
     return try {
-      // evaluateJavascript returns a JSON-encoded string literal
       JSONObject("{\"v\":$jsLiteral}").optString("v", "")
     } catch (_: Exception) {
       jsLiteral.trim().removeSurrounding("\"")
@@ -255,12 +270,14 @@ class HeadlessWebPageExtractor(
   }
 
   companion object {
-    private const val DEFAULT_TIMEOUT_MS = 16_000L
-    private const val POLL_INTERVAL_MS = 500L
-    private const val ERROR_GRACE_MS = 1_500L
-    private const val POST_FINISH_WAIT_MS = 2_000L
-    private const val STABILIZE_WAIT_MS = 2_500L
-    private const val EMPTY_PAGE_WAIT_MS = 4_000L
+    private const val DEFAULT_TIMEOUT_MS = 8_000L
+    private const val POLL_INTERVAL_MS = 200L
+    private const val ERROR_GRACE_MS = 800L
+    private const val POST_FINISH_WAIT_MS = 700L
+    private const val STABILIZE_WAIT_MS = 900L
+
+    private val BLOCKED_EXTENSIONS =
+      listOf(".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".mp3", ".webm")
 
     private val EXTRACTION_SCRIPT =
       """

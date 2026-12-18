@@ -51,8 +51,11 @@ data class ScannerUiState(
   val sourceType: String? = null,
   val fields: LicenseFields = LicenseFields(),
   val hasResult: Boolean = false,
-  val isCycling: Boolean = false,
+  val isAutoCopying: Boolean = false,
+  val isAutoCopyFinished: Boolean = false,
   val activeFieldIndex: Int = -1,
+  val currentCopyStep: Int = 0,
+  val totalCopySteps: Int = 0,
   val cycleProgress: Float = 0f,
   val dialogMessage: String? = null,
   val warningBanner: String? = null,
@@ -279,9 +282,9 @@ class LicenseScannerViewModel(
             warningBanner = null,
           )
         }
-        // Automatically start the 2-second clipboard cycle when all 6 fields are extracted
-        if (parseResult.fields.isAllExtracted) {
-          startClipboardCycle(startIndex = 0)
+        // Automatically start single-pass sequential clipboard copy as soon as any target field is extracted
+        if (parseResult.fields.hasAnyField) {
+          startSinglePassAutoCopy()
         }
       }
       is ParseResult.FetchError -> {
@@ -305,94 +308,88 @@ class LicenseScannerViewModel(
     }
   }
 
-  fun startClipboardCycle(startIndex: Int = _uiState.value.activeFieldIndex.coerceAtLeast(0)) {
+  private fun startSinglePassAutoCopy() {
     val items = _uiState.value.orderedItems
-    if (items.none { !it.isBlank }) return
-
-    cycleJob?.cancel()
     val validIndices = items.indices.filter { !items[it].isBlank }
     if (validIndices.isEmpty()) return
 
-    val initialPos =
-      validIndices.indexOf(startIndex).takeIf { it >= 0 } ?: 0
-
+    cycleJob?.cancel()
     cycleJob =
       viewModelScope.launch {
-        _uiState.update { it.copy(isCycling = true) }
-        var pos = initialPos
-        while (isActive) {
-          val index = validIndices[pos]
-          val item = items[index]
+        _uiState.update {
+          it.copy(
+            isAutoCopying = true,
+            isAutoCopyFinished = false,
+            totalCopySteps = validIndices.size,
+            currentCopyStep = 0,
+          )
+        }
+
+        for ((pos, fieldIndex) in validIndices.withIndex()) {
+          if (!isActive) return@launch
+          val item = items[fieldIndex]
           writeToClipboard(item.label, item.value)
           _uiState.update {
             it.copy(
-              activeFieldIndex = index,
+              activeFieldIndex = fieldIndex,
+              currentCopyStep = pos + 1,
+              totalCopySteps = validIndices.size,
               cycleProgress = 0f,
-              isCycling = true,
+              isAutoCopying = true,
+              isAutoCopyFinished = false,
             )
           }
 
-          val steps = 20
-          val stepDelay = CLIPBOARD_INTERVAL_MS / steps
-          for (step in 1..steps) {
-            delay(stepDelay)
-            _uiState.update { it.copy(cycleProgress = step.toFloat() / steps.toFloat()) }
+          // Wait 2 seconds before overwriting clipboard with the next field; stop after the last field
+          if (pos < validIndices.lastIndex) {
+            val steps = 20
+            val stepDelay = CLIPBOARD_INTERVAL_MS / steps
+            for (step in 1..steps) {
+              delay(stepDelay)
+              _uiState.update { it.copy(cycleProgress = step.toFloat() / steps.toFloat()) }
+            }
           }
+        }
 
-          pos = (pos + 1) % validIndices.size
+        _uiState.update {
+          it.copy(
+            isAutoCopying = false,
+            isAutoCopyFinished = true,
+            cycleProgress = 1f,
+          )
         }
       }
   }
 
-  fun pauseClipboardCycle() {
+  private fun stopClipboardCycle() {
     cycleJob?.cancel()
     cycleJob = null
-    _uiState.update { it.copy(isCycling = false, cycleProgress = 0f) }
-  }
-
-  fun stopClipboardCycle() {
-    cycleJob?.cancel()
-    cycleJob = null
-    _uiState.update { it.copy(isCycling = false, activeFieldIndex = -1, cycleProgress = 0f) }
-  }
-
-  fun toggleClipboardCycle() {
-    if (_uiState.value.isCycling) {
-      pauseClipboardCycle()
-    } else {
-      val nextStart = if (_uiState.value.activeFieldIndex >= 0) _uiState.value.activeFieldIndex else 0
-      startClipboardCycle(nextStart)
-    }
-  }
-
-  fun restartClipboardCycle() {
-    startClipboardCycle(startIndex = 0)
-  }
-
-  fun advanceToNextField() {
-    val items = _uiState.value.orderedItems
-    val validIndices = items.indices.filter { !items[it].isBlank }
-    if (validIndices.isEmpty()) return
-    val currentPos = validIndices.indexOf(_uiState.value.activeFieldIndex)
-    val nextIndex = validIndices[(currentPos + 1) % validIndices.size]
-    if (_uiState.value.isCycling) {
-      startClipboardCycle(nextIndex)
-    } else {
-      val item = items[nextIndex]
-      writeToClipboard(item.label, item.value)
-      _uiState.update { it.copy(activeFieldIndex = nextIndex, cycleProgress = 0f) }
-      _events.tryEmit(ScannerEvent.ShowToast("已复制：${item.label}"))
+    _uiState.update {
+      it.copy(
+        isAutoCopying = false,
+        isAutoCopyFinished = false,
+        activeFieldIndex = -1,
+        currentCopyStep = 0,
+        totalCopySteps = 0,
+        cycleProgress = 0f,
+      )
     }
   }
 
   fun copySingleField(item: LicenseFieldItem) {
     if (item.isBlank) return
+    // Manual tap stops any in-progress auto copy so it won't overwrite the user's choice
+    cycleJob?.cancel()
+    cycleJob = null
     writeToClipboard(item.label, item.value)
-    _uiState.update { it.copy(activeFieldIndex = item.type.order, cycleProgress = 0f) }
-    _events.tryEmit(ScannerEvent.ShowToast("已复制：${item.label}"))
-    if (_uiState.value.isCycling) {
-      startClipboardCycle(item.type.order)
+    _uiState.update {
+      it.copy(
+        activeFieldIndex = item.type.order,
+        isAutoCopying = false,
+        cycleProgress = 0f,
+      )
     }
+    _events.tryEmit(ScannerEvent.ShowToast("已复制：${item.label}"))
   }
 
   fun dismissDialog() {

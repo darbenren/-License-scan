@@ -37,24 +37,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -284,14 +279,13 @@ fun MainScreen(
         }
 
         if (uiState.hasResult) {
-          ClipboardCycleCard(
-            isCycling = uiState.isCycling,
+          AutoCopyStatusCard(
+            isAutoCopying = uiState.isAutoCopying,
+            isAutoCopyFinished = uiState.isAutoCopyFinished,
             activeItem = uiState.activeFieldItem,
+            currentStep = uiState.currentCopyStep,
+            totalSteps = uiState.totalCopySteps,
             cycleProgress = uiState.cycleProgress,
-            extractedCount = uiState.fields.extractedCount,
-            onToggleCycle = { viewModel.toggleClipboardCycle() },
-            onNextField = { viewModel.advanceToNextField() },
-            onRestartCycle = { viewModel.restartClipboardCycle() },
           )
 
           Text(
@@ -307,7 +301,7 @@ fun MainScreen(
             FieldItemCard(
               item = item,
               isActive = isActive,
-              isCycling = uiState.isCycling && isActive,
+              isCycling = uiState.isAutoCopying && isActive,
               onCopyClick = { viewModel.copySingleField(item) },
             )
           }
@@ -666,81 +660,97 @@ private fun PhotoPreviewStatusCard(
 }
 
 @Composable
-private fun ClipboardCycleCard(
-  isCycling: Boolean,
+private fun AutoCopyStatusCard(
+  isAutoCopying: Boolean,
+  isAutoCopyFinished: Boolean,
   activeItem: LicenseFieldItem?,
+  currentStep: Int,
+  totalSteps: Int,
   cycleProgress: Float,
-  extractedCount: Int,
-  onToggleCycle: () -> Unit,
-  onNextField: () -> Unit,
-  onRestartCycle: () -> Unit,
 ) {
   val animatedProgress by
     animateFloatAsState(
-      targetValue = if (isCycling) cycleProgress.coerceIn(0f, 1f) else 0f,
+      targetValue = if (isAutoCopying) cycleProgress.coerceIn(0f, 1f) else if (isAutoCopyFinished) 1f else 0f,
       animationSpec = tween(durationMillis = 120),
-      label = "clipboard_progress",
+      label = "auto_copy_progress",
     )
 
   Card(
-    modifier = Modifier.fillMaxWidth().testTag("clipboard_cycle_card"),
+    modifier = Modifier.fillMaxWidth().testTag("auto_copy_status_card"),
     shape = MaterialTheme.shapes.large,
     colors =
       CardDefaults.cardColors(
         containerColor =
-          if (isCycling) MaterialTheme.colorScheme.secondaryContainer
-          else MaterialTheme.colorScheme.surface
+          when {
+            isAutoCopying -> MaterialTheme.colorScheme.secondaryContainer
+            isAutoCopyFinished -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.surface
+          }
       ),
     border =
       BorderStroke(
         width = 1.dp,
         color =
-          if (isCycling) MaterialTheme.colorScheme.secondary
-          else MaterialTheme.colorScheme.outlineVariant,
+          when {
+            isAutoCopying -> MaterialTheme.colorScheme.secondary
+            isAutoCopyFinished -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+          },
       ),
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text =
-              when {
-                isCycling -> stringResource(R.string.label_cycle_running)
-                activeItem != null -> stringResource(R.string.label_cycle_paused)
-                else -> stringResource(R.string.label_cycle_ready)
-              },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color =
-              if (isCycling) MaterialTheme.colorScheme.onSecondaryContainer
-              else MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text =
-              if (activeItem != null) {
-                stringResource(
-                  R.string.label_cycle_countdown,
-                  activeItem.orderNumber,
-                  activeItem.label,
-                )
-              } else {
-                stringResource(R.string.status_success_partial, extractedCount)
-              },
-            style = MaterialTheme.typography.bodySmall,
-            color =
-              if (isCycling) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-              else MaterialTheme.colorScheme.onSurfaceVariant,
-          )
+        Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (isAutoCopyFinished && !isAutoCopying) {
+            Icon(
+              imageVector = Icons.Filled.CheckCircle,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+          Column {
+            Text(
+              text =
+                when {
+                  isAutoCopying -> stringResource(R.string.label_auto_copy_running)
+                  isAutoCopyFinished -> stringResource(R.string.label_auto_copy_finished, totalSteps)
+                  else -> stringResource(R.string.label_auto_copy_manual_hint)
+                },
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color =
+                if (isAutoCopying) MaterialTheme.colorScheme.onSecondaryContainer
+                else MaterialTheme.colorScheme.onSurface,
+            )
+            if (activeItem != null && isAutoCopying && totalSteps > 0) {
+              Text(
+                text =
+                  stringResource(
+                    R.string.label_auto_copy_step,
+                    currentStep,
+                    totalSteps,
+                    activeItem.label,
+                  ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
+              )
+            }
+          }
         }
 
-        if (isCycling) {
+        if (isAutoCopying) {
           Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.secondary,
@@ -756,82 +766,13 @@ private fun ClipboardCycleCard(
         }
       }
 
-      if (isCycling) {
+      if (isAutoCopying) {
         LinearProgressIndicator(
           progress = { animatedProgress },
-          modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+          modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
           color = MaterialTheme.colorScheme.secondary,
           trackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f),
         )
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Button(
-          onClick = onToggleCycle,
-          enabled = extractedCount > 0,
-          colors =
-            if (isCycling) {
-              ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.secondary,
-                contentColor = MaterialTheme.colorScheme.onSecondary,
-              )
-            } else {
-              ButtonDefaults.buttonColors()
-            },
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-          modifier =
-            Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("toggle_cycle_button"),
-        ) {
-          Icon(
-            imageVector = if (isCycling) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text =
-              stringResource(
-                when {
-                  isCycling -> R.string.action_pause_cycle
-                  activeItem != null -> R.string.action_resume_cycle
-                  else -> R.string.action_start_cycle
-                }
-              ),
-            maxLines = 1,
-          )
-        }
-
-        OutlinedButton(
-          onClick = onNextField,
-          enabled = extractedCount > 0,
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-          modifier =
-            Modifier.weight(1f).heightIn(min = 48.dp).testTag("next_field_button"),
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(text = stringResource(R.string.action_next_field), maxLines = 1)
-        }
-
-        IconButton(
-          onClick = onRestartCycle,
-          enabled = extractedCount > 0,
-          modifier = Modifier.testTag("restart_cycle_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.RestartAlt,
-            contentDescription = stringResource(R.string.action_restart_cycle),
-            tint =
-              if (isCycling) MaterialTheme.colorScheme.onSecondaryContainer
-              else MaterialTheme.colorScheme.onSurface,
-          )
-        }
       }
     }
   }
