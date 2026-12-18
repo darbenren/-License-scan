@@ -10,8 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -57,7 +55,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -285,7 +282,6 @@ fun MainScreen(
             activeItem = uiState.activeFieldItem,
             currentStep = uiState.currentCopyStep,
             totalSteps = uiState.totalCopySteps,
-            cycleProgress = uiState.cycleProgress,
           )
 
           Text(
@@ -666,18 +662,10 @@ private fun AutoCopyStatusCard(
   activeItem: LicenseFieldItem?,
   currentStep: Int,
   totalSteps: Int,
-  cycleProgress: Float,
 ) {
-  val animatedProgress by
-    animateFloatAsState(
-      targetValue = if (isAutoCopying) cycleProgress.coerceIn(0f, 1f) else if (isAutoCopyFinished) 1f else 0f,
-      animationSpec = tween(durationMillis = 120),
-      label = "auto_copy_progress",
-    )
-
   Card(
     modifier = Modifier.fillMaxWidth().testTag("auto_copy_status_card"),
-    shape = MaterialTheme.shapes.large,
+    shape = MaterialTheme.shapes.medium,
     colors =
       CardDefaults.cardColors(
         containerColor =
@@ -698,81 +686,46 @@ private fun AutoCopyStatusCard(
           },
       ),
   ) {
-    Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Row(
-          modifier = Modifier.weight(1f),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          if (isAutoCopyFinished && !isAutoCopying) {
-            Icon(
-              imageVector = Icons.Filled.CheckCircle,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(18.dp),
-            )
-          }
-          Column {
-            Text(
-              text =
-                when {
-                  isAutoCopying -> stringResource(R.string.label_auto_copy_running)
-                  isAutoCopyFinished -> stringResource(R.string.label_auto_copy_finished, totalSteps)
-                  else -> stringResource(R.string.label_auto_copy_manual_hint)
-                },
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.Bold,
-              color =
-                if (isAutoCopying) MaterialTheme.colorScheme.onSecondaryContainer
-                else MaterialTheme.colorScheme.onSurface,
-            )
-            if (activeItem != null && isAutoCopying && totalSteps > 0) {
-              Text(
-                text =
-                  stringResource(
-                    R.string.label_auto_copy_step,
-                    currentStep,
-                    totalSteps,
-                    activeItem.label,
-                  ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
-              )
-            }
-          }
-        }
-
-        if (isAutoCopying) {
-          Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondary,
-          ) {
-            Text(
-              text = "2s",
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onSecondary,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-          }
-        }
-      }
-
-      if (isAutoCopying) {
-        LinearProgressIndicator(
-          progress = { animatedProgress },
-          modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-          color = MaterialTheme.colorScheme.secondary,
-          trackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f),
+      if (isAutoCopyFinished && !isAutoCopying) {
+        Icon(
+          imageVector = Icons.Filled.CheckCircle,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
         )
+      }
+      Column {
+        Text(
+          text =
+            when {
+              isAutoCopying -> stringResource(R.string.label_auto_copy_running)
+              isAutoCopyFinished -> stringResource(R.string.label_auto_copy_finished, totalSteps)
+              else -> stringResource(R.string.label_auto_copy_manual_hint)
+            },
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color =
+            if (isAutoCopying) MaterialTheme.colorScheme.onSecondaryContainer
+            else MaterialTheme.colorScheme.onSurface,
+        )
+        if (activeItem != null && isAutoCopying && totalSteps > 0) {
+          Text(
+            text =
+              stringResource(
+                R.string.label_auto_copy_step,
+                currentStep,
+                totalSteps,
+                activeItem.label,
+              ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
+          )
+        }
       }
     }
   }

@@ -56,7 +56,6 @@ data class ScannerUiState(
   val activeFieldIndex: Int = -1,
   val currentCopyStep: Int = 0,
   val totalCopySteps: Int = 0,
-  val cycleProgress: Float = 0f,
   val dialogMessage: String? = null,
   val warningBanner: String? = null,
 ) {
@@ -141,7 +140,6 @@ class LicenseScannerViewModel(
             fields = LicenseFields(),
             hasResult = false,
             activeFieldIndex = -1,
-            cycleProgress = 0f,
             dialogMessage = null,
             warningBanner = null,
           )
@@ -170,7 +168,6 @@ class LicenseScannerViewModel(
             fields = LicenseFields(),
             hasResult = false,
             activeFieldIndex = -1,
-            cycleProgress = 0f,
             dialogMessage = null,
             warningBanner = null,
           )
@@ -334,20 +331,14 @@ class LicenseScannerViewModel(
               activeFieldIndex = fieldIndex,
               currentCopyStep = pos + 1,
               totalCopySteps = validIndices.size,
-              cycleProgress = 0f,
               isAutoCopying = true,
               isAutoCopyFinished = false,
             )
           }
 
-          // Wait 2 seconds before overwriting clipboard with the next field; stop after the last field
+          // Wait directly between items without per-frame progress updates
           if (pos < validIndices.lastIndex) {
-            val steps = 20
-            val stepDelay = CLIPBOARD_INTERVAL_MS / steps
-            for (step in 1..steps) {
-              delay(stepDelay)
-              _uiState.update { it.copy(cycleProgress = step.toFloat() / steps.toFloat()) }
-            }
+            delay(CLIPBOARD_INTERVAL_MS)
           }
         }
 
@@ -355,7 +346,6 @@ class LicenseScannerViewModel(
           it.copy(
             isAutoCopying = false,
             isAutoCopyFinished = true,
-            cycleProgress = 1f,
           )
         }
       }
@@ -371,7 +361,6 @@ class LicenseScannerViewModel(
         activeFieldIndex = -1,
         currentCopyStep = 0,
         totalCopySteps = 0,
-        cycleProgress = 0f,
       )
     }
   }
@@ -386,7 +375,6 @@ class LicenseScannerViewModel(
       it.copy(
         activeFieldIndex = item.type.order,
         isAutoCopying = false,
-        cycleProgress = 0f,
       )
     }
     _events.tryEmit(ScannerEvent.ShowToast("已复制：${item.label}"))
