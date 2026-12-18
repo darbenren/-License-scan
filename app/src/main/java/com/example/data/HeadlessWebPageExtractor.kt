@@ -1,0 +1,330 @@
+package com.example.data
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.Uri
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.example.model.LicenseFields
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+sealed interface WebExtractResult {
+  data class Extracted(
+    val fields: LicenseFields,
+    val pageText: String,
+    val finalUrl: String,
+  ) : WebExtractResult
+
+  data class Failed(
+    val message: String,
+  ) : WebExtractResult
+}
+
+/**
+ * Loads an HTTP/HTTPS license webpage invisibly in the background using an off-screen WebView,
+ * waits for JavaScript/AJAX dynamic content to render, and extracts the 6 target fields directly
+ * from the rendered DOM/text without displaying the page or copying the URL itself.
+ */
+class HeadlessWebPageExtractor(
+  private val fieldParser: LicenseFieldParser,
+) {
+
+  suspend fun extractFromUrl(
+    context: Context,
+    url: String,
+    timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+  ): WebExtractResult {
+    val webViewRef = AtomicReference<WebView?>(null)
+    val pageFinished = AtomicBoolean(false)
+    val pageFinishedAtMs = AtomicReference(0L)
+    val mainFrameError = AtomicReference<String?>(null)
+    val httpErrorCode = AtomicInteger(0)
+    val lastUrl = AtomicReference(url)
+
+    return try {
+      // Create and start loading the off-screen WebView on the main thread
+      withContext(Dispatchers.Main) {
+        val webView = createConfiguredWebView(context.applicationContext)
+        webViewRef.set(webView)
+        webView.webViewClient =
+          object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+              view: WebView?,
+              request: WebResourceRequest?,
+            ): Boolean {
+              val targetUri = request?.url ?: return true
+              return !isAllowedScheme(targetUri)
+            }
+
+            override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+              if (!finishedUrl.isNullOrBlank()) {
+                lastUrl.set(finishedUrl)
+              }
+              pageFinished.set(true)
+              if (pageFinishedAtMs.get() == 0L) {
+                pageFinishedAtMs.set(System.currentTimeMillis())
+              }
+            }
+
+            override fun onReceivedError(
+              view: WebView?,
+              request: WebResourceRequest?,
+              error: WebResourceError?,
+            ) {
+              if (request?.isForMainFrame == true) {
+                val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "网页加载失败"
+                mainFrameError.set(desc)
+              }
+            }
+
+            override fun onReceivedHttpError(
+              view: WebView?,
+              request: WebResourceRequest?,
+              errorResponse: WebResourceResponse?,
+            ) {
+              if (request?.isForMainFrame == true) {
+                val status = errorResponse?.statusCode ?: 0
+                if (status >= 400) {
+                  httpErrorCode.set(status)
+                }
+              }
+            }
+          }
+        webView.loadUrl(url)
+      }
+
+      val startTime = System.currentTimeMillis()
+      var bestFields = LicenseFields()
+      var bestText = ""
+      var lastExtractedCount = 0
+      var lastChangeAtMs = startTime
+
+      while (System.currentTimeMillis() - startTime < timeoutMs) {
+        delay(POLL_INTERVAL_MS)
+
+        val elapsed = System.currentTimeMillis() - startTime
+        val errorText = mainFrameError.get()
+        if (errorText != null && !bestFields.hasAnyField && elapsed >= ERROR_GRACE_MS) {
+          return WebExtractResult.Failed(errorText)
+        }
+
+        val status = httpErrorCode.get()
+        if (status >= 400 && !bestFields.hasAnyField && pageFinished.get()) {
+          return WebExtractResult.Failed("HTTP $status")
+        }
+
+        val snapshot = withContext(Dispatchers.Main) {
+          val wv = webViewRef.get() ?: return@withContext null
+          evaluateDomSnapshot(wv)
+        }
+
+        if (!snapshot.isNullOrBlank()) {
+          val (fields, text) = fieldParser.extractFromRenderedWebSnapshot(snapshot)
+          if (fields.extractedCount > bestFields.extractedCount) {
+            bestFields = fields
+            bestText = text
+            lastExtractedCount = fields.extractedCount
+            lastChangeAtMs = System.currentTimeMillis()
+          } else if (bestText.isBlank() && text.isNotBlank()) {
+            bestText = text
+          }
+
+          // All 6 fields extracted -> finish immediately!
+          if (bestFields.isAllExtracted) {
+            return WebExtractResult.Extracted(
+              fields = bestFields,
+              pageText = bestText,
+              finalUrl = lastUrl.get(),
+            )
+          }
+
+          val now = System.currentTimeMillis()
+          val finishedAt = pageFinishedAtMs.get()
+          val settledAfterFinish = finishedAt > 0L && (now - finishedAt) >= POST_FINISH_WAIT_MS
+          val fieldsStable = lastExtractedCount > 0 && (now - lastChangeAtMs) >= STABILIZE_WAIT_MS
+
+          if (settledAfterFinish && fieldsStable) {
+            return WebExtractResult.Extracted(
+              fields = bestFields,
+              pageText = bestText,
+              finalUrl = lastUrl.get(),
+            )
+          }
+
+          if (finishedAt > 0L && (now - finishedAt) >= EMPTY_PAGE_WAIT_MS && !bestFields.hasAnyField && bestText.length > 20) {
+            // Keep polling until timeout in case SPA AJAX finishes late; only exit early if clearly non-license text?
+            // Safer: wait until timeout or settled partial extraction.
+          }
+        }
+      }
+
+      if (bestFields.hasAnyField) {
+        WebExtractResult.Extracted(
+          fields = bestFields,
+          pageText = bestText,
+          finalUrl = lastUrl.get(),
+        )
+      } else {
+        val err = mainFrameError.get()
+        if (err != null) {
+          WebExtractResult.Failed(err)
+        } else {
+          WebExtractResult.Extracted(
+            fields = LicenseFields(),
+            pageText = bestText,
+            finalUrl = lastUrl.get(),
+          )
+        }
+      }
+    } catch (e: Exception) {
+      WebExtractResult.Failed(e.message ?: "后台网页解析失败")
+    } finally {
+      withContext(Dispatchers.Main) {
+        webViewRef.getAndSet(null)?.let { wv ->
+          runCatching {
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.clearHistory()
+            wv.removeAllViews()
+            wv.destroy()
+          }
+        }
+      }
+    }
+  }
+
+  @SuppressLint("SetJavaScriptEnabled")
+  private fun createConfiguredWebView(context: Context): WebView {
+    return WebView(context).apply {
+      settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        loadsImagesAutomatically = false
+        blockNetworkImage = true
+        cacheMode = WebSettings.LOAD_DEFAULT
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        allowFileAccess = false
+        allowContentAccess = false
+        setSupportMultipleWindows(false)
+        javaScriptCanOpenWindowsAutomatically = false
+        useWideViewPort = true
+        loadWithOverviewMode = true
+      }
+      // Give the off-screen WebView a valid mobile layout viewport so responsive CSS/JS renders normally
+      layout(0, 0, 1080, 1920)
+    }
+  }
+
+  private suspend fun evaluateDomSnapshot(webView: WebView): String? =
+    suspendCancellableCoroutine { continuation ->
+      webView.evaluateJavascript(EXTRACTION_SCRIPT) { rawResult ->
+        if (!continuation.isActive) return@evaluateJavascript
+        if (rawResult.isNullOrBlank() || rawResult == "null") {
+          continuation.resume(null)
+          return@evaluateJavascript
+        }
+        val decoded = decodeJsString(rawResult)
+        continuation.resume(decoded)
+      }
+    }
+
+  private fun decodeJsString(jsLiteral: String): String {
+    return try {
+      // evaluateJavascript returns a JSON-encoded string literal
+      JSONObject("{\"v\":$jsLiteral}").optString("v", "")
+    } catch (_: Exception) {
+      jsLiteral.trim().removeSurrounding("\"")
+    }
+  }
+
+  private fun isAllowedScheme(uri: Uri): Boolean {
+    val scheme = uri.scheme?.lowercase()
+    return scheme == "http" || scheme == "https"
+  }
+
+  companion object {
+    private const val DEFAULT_TIMEOUT_MS = 16_000L
+    private const val POLL_INTERVAL_MS = 500L
+    private const val ERROR_GRACE_MS = 1_500L
+    private const val POST_FINISH_WAIT_MS = 2_000L
+    private const val STABILIZE_WAIT_MS = 2_500L
+    private const val EMPTY_PAGE_WAIT_MS = 4_000L
+
+    private val EXTRACTION_SCRIPT =
+      """
+      (function() {
+        try {
+          var texts = [];
+          var pairs = [];
+
+          function collectFromDoc(doc) {
+            if (!doc || !doc.body) return;
+            var bodyText = doc.body.innerText || doc.body.textContent || "";
+            if (bodyText.trim().length > 0) {
+              texts.push(bodyText);
+            }
+            var rows = doc.querySelectorAll("tr");
+            for (var i = 0; i < rows.length; i++) {
+              var cells = rows[i].querySelectorAll("th, td");
+              if (cells.length >= 2) {
+                for (var j = 0; j + 1 < cells.length; j += 2) {
+                  var k = (cells[j].innerText || "").trim();
+                  var v = (cells[j + 1].innerText || "").trim();
+                  if (k && v) pairs.push([k, v]);
+                }
+              }
+            }
+            var dts = doc.querySelectorAll("dt");
+            for (var m = 0; m < dts.length; m++) {
+              var dd = dts[m].nextElementSibling;
+              if (dd && dd.tagName && dd.tagName.toLowerCase() === "dd") {
+                var dk = (dts[m].innerText || "").trim();
+                var dv = (dd.innerText || "").trim();
+                if (dk && dv) pairs.push([dk, dv]);
+              }
+            }
+            var labels = doc.querySelectorAll("label, .label, [class*='label'], [class*='title']");
+            for (var n = 0; n < labels.length; n++) {
+              var next = labels[n].nextElementSibling;
+              if (next) {
+                var lk = (labels[n].innerText || "").trim();
+                var lv = (next.innerText || "").trim();
+                if (lk && lv && lk.length <= 20 && lv.length <= 200) {
+                  pairs.push([lk, lv]);
+                }
+              }
+            }
+          }
+
+          collectFromDoc(document);
+          var iframes = document.querySelectorAll("iframe");
+          for (var f = 0; f < iframes.length; f++) {
+            try {
+              var idoc = iframes[f].contentDocument || iframes[f].contentWindow.document;
+              collectFromDoc(idoc);
+            } catch (e) {}
+          }
+
+          return JSON.stringify({
+            text: texts.join("\n"),
+            pairs: pairs
+          });
+        } catch (err) {
+          return "";
+        }
+      })();
+      """.trimIndent()
+  }
+}

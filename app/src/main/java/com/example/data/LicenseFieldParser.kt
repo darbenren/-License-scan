@@ -112,6 +112,50 @@ class LicenseFieldParser(
     }
   }
 
+  internal fun extractFromRenderedWebSnapshot(snapshotJson: String): Pair<LicenseFields, String> {
+    var result = LicenseFields()
+    var pageText = ""
+
+    try {
+      val root = JSONObject(snapshotJson)
+      pageText = root.optString("text", "")
+
+      // 1. Check if the rendered page itself displays JSON content
+      if (pageText.isNotBlank()) {
+        result = result.mergeMissingFrom(extractFromJsonText(pageText))
+      }
+
+      // 2. Check structured DOM key/value pairs (table rows, dt/dd, label + sibling)
+      val pairs = root.optJSONArray("pairs")
+      if (pairs != null) {
+        for (i in 0 until pairs.length()) {
+          val pair = pairs.optJSONArray(i) ?: continue
+          if (pair.length() < 2) continue
+          val key = pair.optString(0, "").trim()
+          val value = pair.optString(1, "").trim()
+          if (key.isNotEmpty() && value.isNotEmpty()) {
+            val type = matchFieldType(key)
+            if (type != null) {
+              result = result.withIfBlank(type, value)
+            }
+          }
+        }
+      }
+
+      // 3. Extract from rendered plain text lines (colon, equals, or two-line label/value)
+      if (!result.isAllExtracted && pageText.isNotBlank()) {
+        result = result.mergeMissingFrom(extractFromPlainText(pageText))
+      }
+    } catch (_: Exception) {
+      pageText = snapshotJson
+      result = extractFromPlainText(snapshotJson)
+    }
+
+    return result to pageText
+  }
+
+  internal fun extractFromUrlQuery(url: String): LicenseFields = parseUrlQueryParams(url)
+
   internal fun extractFromResponseBody(body: String): LicenseFields {
     val trimmed = body.trim()
     if (trimmed.isEmpty()) return LicenseFields()
@@ -259,10 +303,12 @@ class LicenseFieldParser(
   internal fun extractFromPlainText(text: String): LicenseFields {
     var result = LicenseFields()
     val normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    val lines = normalized.split("\n", ";", "；")
+    val nonEmptyLines = normalized.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
 
-    for (line in lines) {
-      val trimmed = line.trim()
+    // 1. Single-line key:value / key：value / key=value parsing
+    val segments = normalized.split("\n", ";", "；")
+    for (segment in segments) {
+      val trimmed = segment.trim()
       if (trimmed.isEmpty()) continue
       val separatorIdx =
         listOf('：', ':', '=').map { trimmed.indexOf(it) }.filter { it > 0 }.minOrNull() ?: continue
@@ -276,7 +322,21 @@ class LicenseFieldParser(
       }
     }
 
-    // Also run targeted regex scan across the full text in case fields are on one line
+    // 2. Two-line label/value parsing common on mobile H5 license webpages (label on line i, value on line i+1)
+    if (!result.isAllExtracted && nonEmptyLines.size >= 2) {
+      for (i in 0 until nonEmptyLines.size - 1) {
+        val line = nonEmptyLines[i]
+        val nextLine = nonEmptyLines[i + 1]
+        val cleanedLabel = line.trimEnd(':', '：', '=', ' ', '\t')
+        val type = matchFieldType(cleanedLabel) ?: continue
+        val nextIsAnotherLabel = matchFieldType(nextLine.trimEnd(':', '：', '=', ' ', '\t')) != null
+        if (!nextIsAnotherLabel && nextLine.isNotBlank()) {
+          result = result.withIfBlank(type, nextLine)
+        }
+      }
+    }
+
+    // 3. Targeted regex scan across full text for inline multi-field blocks
     if (!result.isAllExtracted) {
       val allAliases =
         listOf(
@@ -308,7 +368,7 @@ class LicenseFieldParser(
     return result
   }
 
-  private fun extractFromUrlQuery(url: String): LicenseFields {
+  private fun parseUrlQueryParams(url: String): LicenseFields {
     return try {
       val rawQuery = URI(url).rawQuery ?: return LicenseFields()
       var result = LicenseFields()

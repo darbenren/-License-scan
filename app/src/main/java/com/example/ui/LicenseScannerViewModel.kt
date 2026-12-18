@@ -10,11 +10,13 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.example.data.HeadlessWebPageExtractor
 import com.example.data.LicenseFieldParser
 import com.example.data.ParseResult
 import com.example.data.PhotoStorageHelper
 import com.example.data.QrCodeScanner
 import com.example.data.TempPhotoHandle
+import com.example.data.WebExtractResult
 import java.io.File
 import com.example.model.LicenseFieldItem
 import com.example.model.LicenseFields
@@ -76,6 +78,7 @@ class LicenseScannerViewModel(
 
   private val qrCodeScanner = QrCodeScanner()
   private val fieldParser = LicenseFieldParser()
+  private val webPageExtractor = HeadlessWebPageExtractor(fieldParser)
   private val clipboardManager =
     application.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
@@ -221,14 +224,50 @@ class LicenseScannerViewModel(
       return
     }
 
+    val isUrl = fieldParser.isHttpUrl(qrContent)
     _uiState.update {
       it.copy(
         rawQrContent = qrContent,
-        stage = if (fieldParser.isHttpUrl(qrContent)) ProcessingStage.FetchingUrl else ProcessingStage.ScanningQr,
+        stage = if (isUrl) ProcessingStage.FetchingUrl else ProcessingStage.ScanningQr,
       )
     }
 
-    when (val parseResult = fieldParser.parseQrContent(qrContent)) {
+    val parseResult =
+      if (isUrl) {
+        // Load the webpage invisibly in a background WebView so JS/AJAX pages render completely
+        val queryFields = fieldParser.extractFromUrlQuery(qrContent)
+        when (val webResult = webPageExtractor.extractFromUrl(context, qrContent)) {
+          is WebExtractResult.Extracted -> {
+            val merged = webResult.fields.mergeMissingFrom(queryFields)
+            if (merged.hasAnyField) {
+              ParseResult.Success(
+                fields = merged,
+                sourceType = "后台网页提取",
+                rawContent = qrContent,
+              )
+            } else {
+              // Fallback to direct HTTP request (e.g. non-HTML JSON endpoint or blocked WebView asset)
+              fieldParser.parseQrContent(qrContent)
+            }
+          }
+          is WebExtractResult.Failed -> {
+            // Fallback to direct OkHttp request before surfacing error
+            val httpFallback = fieldParser.parseQrContent(qrContent)
+            if (httpFallback is ParseResult.Success) {
+              httpFallback
+            } else {
+              ParseResult.FetchError(
+                message = webResult.message,
+                rawContent = qrContent,
+              )
+            }
+          }
+        }
+      } else {
+        fieldParser.parseQrContent(qrContent)
+      }
+
+    when (parseResult) {
       is ParseResult.Success -> {
         _uiState.update {
           it.copy(
@@ -250,7 +289,7 @@ class LicenseScannerViewModel(
           it.copy(
             stage = ProcessingStage.Idle,
             rawQrContent = parseResult.rawContent,
-            warningBanner = "链接请求失败：${parseResult.message}",
+            warningBanner = "网页提取失败：${parseResult.message}",
           )
         }
       }
@@ -259,7 +298,7 @@ class LicenseScannerViewModel(
           it.copy(
             stage = ProcessingStage.Idle,
             rawQrContent = parseResult.rawContent,
-            warningBanner = "二维码已识别，但未从中提取到目标字段",
+            warningBanner = "已在后台打开二维码网页，但未从中提取到目标字段",
           )
         }
       }

@@ -135,4 +135,27 @@ class LicenseFieldParserTest {
     assertEquals("9111", merged.creditCode)
     assertEquals("张三", merged.legalPerson)
   }
+
+  @Test
+  fun `extractFromRenderedWebSnapshot handles dynamic DOM pairs and two-line text`() {
+    val snapshot =
+      """
+      {
+        "text": "电子营业执照公示\n企业名称\n杭州云端测试有限公司\n统一社会信用代码\n91330100MA2ZZZZZZZ\n法定代表人\n孙九\n负责人\n周十\n许可证编号\nJY13301000008888\n经营场所\n浙江省杭州市西湖区文三路100号",
+        "pairs": [
+          ["企业名称", "杭州云端测试有限公司"],
+          ["许可证编号", "JY13301000008888"]
+        ]
+      }
+      """.trimIndent()
+
+    val (fields, _) = parser.extractFromRenderedWebSnapshot(snapshot)
+    assertTrue(fields.isAllExtracted)
+    assertEquals("杭州云端测试有限公司", fields.companyName)
+    assertEquals("91330100MA2ZZZZZZZ", fields.creditCode)
+    assertEquals("孙九", fields.legalPerson)
+    assertEquals("周十", fields.personInCharge)
+    assertEquals("JY13301000008888", fields.licenseNo)
+    assertEquals("浙江省杭州市西湖区文三路100号", fields.businessPlace)
+  }
 }
