@@ -17,10 +17,13 @@ import com.example.data.PhotoStorageHelper
 import com.example.data.QrCodeScanner
 import com.example.data.TempPhotoHandle
 import com.example.data.WebExtractResult
+import android.webkit.WebSettings
 import java.io.File
 import com.example.model.LicenseFieldItem
 import com.example.model.LicenseFields
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,9 +31,11 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface ProcessingStage {
   data object Idle : ProcessingStage
@@ -94,6 +99,13 @@ class LicenseScannerViewModel(
   private var cycleJob: Job? = null
   private var scanJob: Job? = null
 
+  init {
+    // Warm up Chromium WebView engine in background once so first URL QR scan skips cold start
+    viewModelScope.launch(Dispatchers.IO) {
+      runCatching { WebSettings.getDefaultUserAgent(getApplication()) }
+    }
+  }
+
   fun prepareCameraCapture(): Uri {
     PhotoStorageHelper.deleteQuietly(resolvePendingCapture()?.file)
     val handle = PhotoStorageHelper.createTempPhotoHandle(getApplication())
@@ -145,10 +157,12 @@ class LicenseScannerViewModel(
           )
         }
 
-        val preview = PhotoStorageHelper.decodeOrientedBitmap(context, uri, 900)
+        val previewDeferred = async {
+          PhotoStorageHelper.decodeOrientedThumbnail(context, uri, maxDimension = 256)
+        }
+        scanAndParse(uri, fileHint = null)
+        val preview = previewDeferred.await()
         _uiState.update { it.copy(previewBitmap = preview) }
-
-        scanAndParse(uri)
       }
   }
 
@@ -160,7 +174,7 @@ class LicenseScannerViewModel(
         val context = getApplication<Application>()
         _uiState.update {
           it.copy(
-            stage = ProcessingStage.SavingPhoto,
+            stage = ProcessingStage.ScanningQr,
             savedToGallery = false,
             galleryUri = null,
             rawQrContent = null,
@@ -173,45 +187,46 @@ class LicenseScannerViewModel(
           )
         }
 
-        // Save original full-resolution bytes to system gallery via MediaStore (Android 10+)
-        val saveResult = PhotoStorageHelper.saveOriginalToGallery(context, handle.file)
-        val savedUri = saveResult.getOrNull()
-        val scanTargetUri = savedUri ?: handle.uri
+        // Run lossless gallery save, tiny thumbnail decode, and QR scanning in parallel on local cache file
+        val saveDeferred = async {
+          PhotoStorageHelper.saveOriginalToGallery(context, handle.file)
+        }
+        val previewDeferred = async {
+          PhotoStorageHelper.decodeOrientedThumbnail(context, handle.uri, handle.file, maxDimension = 256)
+        }
 
-        val preview = PhotoStorageHelper.decodeOrientedBitmap(context, scanTargetUri, 900)
-
-        if (savedUri != null) {
-          _uiState.update {
-            it.copy(
-              savedToGallery = true,
-              galleryUri = savedUri,
-              previewBitmap = preview,
-              stage = ProcessingStage.ScanningQr,
-            )
-          }
-        } else {
-          _uiState.update {
-            it.copy(
-              savedToGallery = false,
-              previewBitmap = preview,
-              warningBanner = "原图保存到系统相册失败",
-              stage = ProcessingStage.ScanningQr,
-            )
+        // Attach preview as soon as ready without blocking QR scan
+        launch {
+          val preview = previewDeferred.await()
+          if (preview != null) {
+            _uiState.update { it.copy(previewBitmap = preview) }
           }
         }
 
         try {
-          scanAndParse(scanTargetUri)
+          scanAndParse(handle.uri, fileHint = handle.file)
         } finally {
-          // Delete temporary cache file once saved in gallery (or after scanning if save failed)
-          PhotoStorageHelper.deleteQuietly(handle.file)
+          withContext(NonCancellable) {
+            previewDeferred.join()
+            val saveResult = saveDeferred.await()
+            val savedUri = saveResult.getOrNull()
+            _uiState.update {
+              it.copy(
+                savedToGallery = savedUri != null,
+                galleryUri = savedUri,
+                warningBanner = if (savedUri == null) "原图保存到系统相册失败" else it.warningBanner,
+              )
+            }
+            // Delete temporary cache file only after gallery save and preview decode finish
+            PhotoStorageHelper.deleteQuietly(handle.file)
+          }
         }
       }
   }
 
-  private suspend fun scanAndParse(imageUri: Uri) {
+  private suspend fun scanAndParse(imageUri: Uri, fileHint: File?) {
     val context = getApplication<Application>()
-    val qrContent = qrCodeScanner.scanQrCode(context, imageUri)
+    val qrContent = qrCodeScanner.scanQrCode(context, imageUri, fileHint)
 
     if (qrContent.isNullOrBlank()) {
       _uiState.update {
@@ -406,7 +421,7 @@ class LicenseScannerViewModel(
   }
 
   companion object {
-    const val CLIPBOARD_INTERVAL_MS = 2000L
+    const val CLIPBOARD_INTERVAL_MS = 350L
     const val QR_SCAN_FAILED_MESSAGE = "二维码识别失败"
     private const val KEY_PENDING_CAPTURE_PATH = "pending_capture_path"
   }

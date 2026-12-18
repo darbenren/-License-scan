@@ -132,6 +132,7 @@ class HeadlessWebPageExtractor(
       var bestText = ""
       var lastExtractedCount = 0
       var lastChangeAtMs = startTime
+      var lastRawSnapshot = ""
 
       while (System.currentTimeMillis() - startTime < timeoutMs) {
         withTimeoutOrNull(POLL_INTERVAL_MS) { wakeSignal.receive() }
@@ -152,7 +153,8 @@ class HeadlessWebPageExtractor(
           evaluateDomSnapshot(wv)
         }
 
-        if (!snapshot.isNullOrBlank()) {
+        if (!snapshot.isNullOrBlank() && snapshot != lastRawSnapshot) {
+          lastRawSnapshot = snapshot
           val (fields, text) = fieldParser.extractFromRenderedWebSnapshot(snapshot)
           if (fields.extractedCount > bestFields.extractedCount) {
             bestFields = fields
@@ -171,19 +173,19 @@ class HeadlessWebPageExtractor(
               finalUrl = lastUrl.get(),
             )
           }
+        }
 
-          val now = System.currentTimeMillis()
-          val finishedAt = pageFinishedAtMs.get()
-          val settledAfterFinish = finishedAt > 0L && (now - finishedAt) >= POST_FINISH_WAIT_MS
-          val fieldsStable = lastExtractedCount > 0 && (now - lastChangeAtMs) >= STABILIZE_WAIT_MS
+        val now = System.currentTimeMillis()
+        val finishedAt = pageFinishedAtMs.get()
+        val settledAfterFinish = finishedAt > 0L && (now - finishedAt) >= POST_FINISH_WAIT_MS
+        val fieldsStable = lastExtractedCount > 0 && (now - lastChangeAtMs) >= STABILIZE_WAIT_MS
 
-          if (settledAfterFinish && fieldsStable) {
-            return WebExtractResult.Extracted(
-              fields = bestFields,
-              pageText = bestText,
-              finalUrl = lastUrl.get(),
-            )
-          }
+        if (settledAfterFinish && fieldsStable) {
+          return WebExtractResult.Extracted(
+            fields = bestFields,
+            pageText = bestText,
+            finalUrl = lastUrl.get(),
+          )
         }
       }
 
@@ -270,14 +272,19 @@ class HeadlessWebPageExtractor(
   }
 
   companion object {
-    private const val DEFAULT_TIMEOUT_MS = 8_000L
-    private const val POLL_INTERVAL_MS = 200L
-    private const val ERROR_GRACE_MS = 800L
-    private const val POST_FINISH_WAIT_MS = 700L
-    private const val STABILIZE_WAIT_MS = 900L
+    private const val DEFAULT_TIMEOUT_MS = 6_000L
+    private const val POLL_INTERVAL_MS = 120L
+    private const val ERROR_GRACE_MS = 400L
+    private const val POST_FINISH_WAIT_MS = 400L
+    private const val STABILIZE_WAIT_MS = 500L
 
     private val BLOCKED_EXTENSIONS =
-      listOf(".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".mp3", ".webm")
+      listOf(
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+        ".woff", ".woff2", ".ttf", ".otf",
+        ".mp4", ".mp3", ".webm", ".avi", ".mov", ".aac", ".ogg", ".wav",
+        ".map", ".pdf", ".zip",
+      )
 
     private val EXTRACTION_SCRIPT =
       """

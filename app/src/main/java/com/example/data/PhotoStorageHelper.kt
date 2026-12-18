@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -27,6 +29,7 @@ object PhotoStorageHelper {
 
   private const val CACHE_DIR_NAME = "camera_photos"
   private const val GALLERY_FOLDER = "LicenseQR"
+  private const val COPY_BUFFER_SIZE = 64 * 1024
 
   fun createTempPhotoHandle(context: Context): TempPhotoHandle {
     val dir = File(context.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
@@ -39,7 +42,7 @@ object PhotoStorageHelper {
 
   /**
    * Saves the exact original image bytes into the system gallery via MediaStore (Android 10+
-   * scoped storage — requires zero storage permissions).
+   * scoped storage — requires zero storage permissions) using a 64KB buffered stream.
    */
   suspend fun saveOriginalToGallery(context: Context, sourceFile: File): Result<Uri> =
     withContext(Dispatchers.IO) {
@@ -66,8 +69,12 @@ object PhotoStorageHelper {
           resolver.insert(collection, values) ?: throw IOException("无法创建相册媒体记录")
 
         try {
-          resolver.openOutputStream(itemUri)?.use { output ->
-            sourceFile.inputStream().use { input -> input.copyTo(output) }
+          resolver.openOutputStream(itemUri)?.let { rawOut ->
+            BufferedOutputStream(rawOut, COPY_BUFFER_SIZE).use { output ->
+              BufferedInputStream(sourceFile.inputStream(), COPY_BUFFER_SIZE).use { input ->
+                input.copyTo(output, COPY_BUFFER_SIZE)
+              }
+            }
           } ?: throw IOException("无法写入相册输出流")
 
           val readyValues = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
@@ -81,19 +88,24 @@ object PhotoStorageHelper {
     }
 
   /**
-   * Loads a memory-safe, EXIF-oriented bitmap from a content or file Uri.
+   * Fast downsampled decoder for ML Kit QR scanning. Skips EXIF parsing and matrix rotation
+   * because ML Kit detects QR codes natively at any orientation.
    */
-  suspend fun decodeOrientedBitmap(
+  suspend fun decodeForQrScan(
     context: Context,
     uri: Uri,
-    maxDimension: Int,
+    fileHint: File? = null,
+    maxDimension: Int = 1280,
   ): Bitmap? =
     withContext(Dispatchers.IO) {
       try {
-        val resolver = context.contentResolver
         val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
-          BitmapFactory.decodeStream(stream, null, boundsOptions)
+        if (fileHint != null && fileHint.exists()) {
+          BitmapFactory.decodeFile(fileHint.absolutePath, boundsOptions)
+        } else {
+          context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOptions)
+          }
         }
         if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
           return@withContext null
@@ -106,19 +118,44 @@ object PhotoStorageHelper {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
           }
-        val decoded =
-          resolver.openInputStream(uri)?.use { stream ->
+        if (fileHint != null && fileHint.exists()) {
+          BitmapFactory.decodeFile(fileHint.absolutePath, decodeOptions)
+        } else {
+          context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOptions)
-          } ?: return@withContext null
+          }
+        }
+      } catch (_: Exception) {
+        null
+      }
+    }
 
+  /**
+   * Loads a small EXIF-oriented thumbnail bitmap for UI preview.
+   */
+  suspend fun decodeOrientedThumbnail(
+    context: Context,
+    uri: Uri,
+    fileHint: File? = null,
+    maxDimension: Int = 256,
+  ): Bitmap? =
+    withContext(Dispatchers.IO) {
+      try {
+        val decoded = decodeForQrScan(context, uri, fileHint, maxDimension) ?: return@withContext null
         val orientation =
-          resolver.openInputStream(uri)?.use { stream ->
-            ExifInterface(stream).getAttributeInt(
+          if (fileHint != null && fileHint.exists()) {
+            ExifInterface(fileHint.absolutePath).getAttributeInt(
               ExifInterface.TAG_ORIENTATION,
               ExifInterface.ORIENTATION_NORMAL,
             )
-          } ?: ExifInterface.ORIENTATION_NORMAL
-
+          } else {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+              ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+              )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+          }
         rotateIfNeeded(decoded, orientation)
       } catch (_: Exception) {
         null
@@ -127,7 +164,7 @@ object PhotoStorageHelper {
 
   private fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
     var sample = 1
-    var longest = maxOf(width, height)
+    val longest = maxOf(width, height)
     while (longest / sample > maxDimension) {
       sample *= 2
     }

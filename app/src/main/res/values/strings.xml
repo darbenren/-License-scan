@@ -25,7 +25,7 @@
 
     <string name="label_results_title">识别结果（6项字段）</string>
     <string name="label_active_clipboard">当前剪贴板</string>
-    <string name="label_auto_copy_running">正在自动依次写入剪贴板（每 2 秒一项）</string>
+    <string name="label_auto_copy_running">正在快速自动依次写入剪贴板</string>
     <string name="label_auto_copy_step">%1$d / %2$d · %3$s</string>
     <string name="label_auto_copy_finished">已自动完成全部 %1$d 项字段复制（点击单项可再次复制）</string>
     <string name="label_auto_copy_manual_hint">点击任意已提取字段可手动复制到剪贴板</string>
@@ -36,7 +36,7 @@
     <string name="label_permission_denied">未授权</string>
     <string name="label_storage_scoped">相册存储：Android 10+ 免权限保存</string>
     <string name="label_empty_state_title">拍摄许可证二维码</string>
-    <string name="label_empty_state_desc">拍摄后原图自动保存至系统相册，后台快速提取网页字段并按顺序每 2 秒自动复制一次。</string>
+    <string name="label_empty_state_desc">拍摄后原图自动后台保存至相册，快速提取网页字段并按顺序自动写入剪贴板。</string>
 
     <string name="status_idle">等待拍照识别</string>
     <string name="status_saving_photo">正在保存原图到相册…</string>

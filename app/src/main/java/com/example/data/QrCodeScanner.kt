@@ -6,6 +6,7 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import java.io.File
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -21,10 +22,14 @@ class QrCodeScanner {
       BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
     )
 
-  suspend fun scanQrCode(context: Context, imageUri: Uri): String? =
+  suspend fun scanQrCode(
+    context: Context,
+    imageUri: Uri,
+    fileHint: File? = null,
+  ): String? =
     withContext(Dispatchers.IO) {
-      // Fast path: decode a 1600px oriented bitmap first (much faster than scanning 12-50MP raw photos)
-      val scaledBitmap = PhotoStorageHelper.decodeOrientedBitmap(context, imageUri, 1600)
+      // Fast path: 1280px downsampled bitmap without EXIF rotation copy (ML Kit handles any angle)
+      val scaledBitmap = PhotoStorageHelper.decodeForQrScan(context, imageUri, fileHint, 1280)
       if (scaledBitmap != null) {
         try {
           val fastImage = InputImage.fromBitmap(scaledBitmap, 0)
@@ -37,7 +42,7 @@ class QrCodeScanner {
         }
       }
 
-      // Fallback: full-resolution file path for very small/distant QR codes
+      // Fallback: full-resolution image for very small or distant QR codes
       val fullResult =
         runCatching {
             val inputImage = InputImage.fromFilePath(context, imageUri)
