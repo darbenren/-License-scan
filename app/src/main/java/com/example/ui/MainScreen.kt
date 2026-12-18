@@ -277,6 +277,11 @@ fun MainScreen(
         }
 
         if (uiState.hasResult) {
+          ExpiryDateCard(
+            expiryDate = uiState.fields.expiryDate,
+            status = remember(uiState.fields.expiryDate) { uiState.fields.checkExpiryStatus() },
+          )
+
           if (uiState.fields.hasAnyField) {
             AutoCopyStatusCard(
               isAutoCopying = uiState.isAutoCopying,
@@ -304,11 +309,6 @@ fun MainScreen(
               onCopyClick = { viewModel.copySingleField(item) },
             )
           }
-
-          ExpiryDateCard(
-            expiryDate = uiState.fields.expiryDate,
-            status = remember(uiState.fields.expiryDate) { uiState.fields.checkExpiryStatus() },
-          )
         } else if (!uiState.isBusy) {
           EmptyGuideCard()
         }

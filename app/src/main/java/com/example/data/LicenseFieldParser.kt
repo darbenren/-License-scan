@@ -696,6 +696,7 @@ class LicenseFieldParser(
       normalized.contains("有效日期") ||
       normalized.contains("有效期至") ||
       normalized.contains("有效期限") ||
+      normalized.contains("有效期") ||
       normalized.contains("有效截止")
   }
 

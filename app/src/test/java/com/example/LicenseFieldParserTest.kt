@@ -315,4 +315,20 @@ class LicenseFieldParserTest {
       fields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
     )
   }
+
+  @Test
+  fun `validity period labels including composite forms extract to expiryDate`() = runTest {
+    val exactResult = parser.parseQrContent("""{"有效期":"2028-09-30"}""")
+    assertTrue(exactResult is ParseResult.Success)
+    assertEquals("2028-09-30", (exactResult as ParseResult.Success).fields.expiryDate)
+
+    val compositeResult = parser.parseQrContent("""{"许可证有效期":"2024年01月01日至2025年01月01日"}""")
+    assertTrue(compositeResult is ParseResult.Success)
+    val compositeFields = (compositeResult as ParseResult.Success).fields
+    assertEquals("2024年01月01日至2025年01月01日", compositeFields.expiryDate)
+    assertEquals(
+      ExpiryCheckStatus.Expired(LocalDate.of(2025, 1, 1)),
+      compositeFields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
+    )
+  }
 }
