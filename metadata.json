@@ -1,0 +1,6 @@
+{
+  "name": "证照扫码",
+  "description": "离线二维码识别许可证信息并自动循环写入剪贴板的本地工具",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

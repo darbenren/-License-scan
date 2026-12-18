@@ -1,0 +1,67 @@
+<resources>
+    <string name="app_name">证照扫码</string>
+    <string name="app_subtitle">本地拍摄 · 离线二维码识别 · 自动轮写剪贴板</string>
+
+    <string name="action_take_photo">拍照</string>
+    <string name="action_pick_photo">从相册选图</string>
+    <string name="action_retry_permission">申请权限</string>
+    <string name="action_open_settings">前往设置</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm">确定</string>
+    <string name="action_pause_cycle">暂停轮写</string>
+    <string name="action_resume_cycle">继续轮写</string>
+    <string name="action_start_cycle">开始轮写</string>
+    <string name="action_restart_cycle">从头轮写</string>
+    <string name="action_next_field">下一项</string>
+    <string name="action_copy_item">复制此项</string>
+
+    <string name="field_company_name">企业名称</string>
+    <string name="field_credit_code">统一社会信用代码</string>
+    <string name="field_legal_person">法定代表人</string>
+    <string name="field_person_in_charge">负责人</string>
+    <string name="field_license_no">许可证编号</string>
+    <string name="field_business_place">经营场所</string>
+    <string name="field_empty_value">未提取到内容</string>
+
+    <string name="label_results_title">识别结果（6项字段）</string>
+    <string name="label_active_clipboard">当前剪贴板</string>
+    <string name="label_cycle_running">自动轮写中 · 每 2 秒切换</string>
+    <string name="label_cycle_paused">已暂停轮写</string>
+    <string name="label_cycle_ready">准备就绪 · 点击开始轮写</string>
+    <string name="label_cycle_countdown">%1$d / 6 · %2$s</string>
+    <string name="label_saved_to_gallery">原图已保存到系统相册</string>
+    <string name="label_qr_raw_title">二维码原始内容</string>
+    <string name="label_permission_camera">相机权限</string>
+    <string name="label_permission_granted">已授权</string>
+    <string name="label_permission_denied">未授权</string>
+    <string name="label_storage_scoped">相册存储：Android 10+ 免权限保存</string>
+    <string name="label_empty_state_title">拍摄许可证二维码</string>
+    <string name="label_empty_state_desc">拍摄后原图自动保存至系统相册，离线识别二维码并按顺序每 2 秒自动循环写入剪贴板。</string>
+
+    <string name="status_idle">等待拍照识别</string>
+    <string name="status_saving_photo">正在保存原图到相册…</string>
+    <string name="status_scanning_qr">正在离线识别二维码…</string>
+    <string name="status_fetching_url">正在请求链接提取字段…</string>
+    <string name="status_success_all">已成功提取全部 6 个字段，已开始每 2 秒循环写入剪贴板</string>
+    <string name="status_success_partial">已提取 %1$d / 6 个字段（部分缺失），可点击“开始轮写”或单项复制</string>
+
+    <string name="error_qr_scan_failed">二维码识别失败</string>
+    <string name="error_qr_dialog_title">提示</string>
+    <string name="error_camera_permission_denied">需要相机权限才能拍摄许可证照片，请在弹框或系统设置中授予相机权限。</string>
+    <string name="error_camera_launch_failed">无法启动系统相机</string>
+    <string name="error_save_gallery_failed">原图保存到系统相册失败</string>
+    <string name="error_fetch_failed">链接请求失败：%1$s</string>
+    <string name="error_parse_empty">二维码已识别，但未从中提取到目标字段</string>
+    <string name="error_invalid_image">无法读取图片文件</string>
+
+    <string name="toast_copied_item">已复制：%1$s</string>
+
+    <string name="cd_photo_preview">已拍摄的许可证照片预览</string>
+    <string name="cd_camera_icon">拍照图标</string>
+    <string name="cd_gallery_icon">相册选图图标</string>
+    <string name="cd_qr_icon">二维码图标</string>
+    <string name="cd_copy_icon">复制该字段到剪贴板</string>
+    <string name="cd_active_indicator">当前正在剪贴板中的字段</string>
+    <string name="cd_permission_status">权限状态图标</string>
+    <string name="cd_clear_error">关闭提示</string>
+</resources>

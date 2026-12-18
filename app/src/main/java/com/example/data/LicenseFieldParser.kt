@@ -1,0 +1,523 @@
+package com.example.data
+
+import com.example.model.LicenseFieldType
+import com.example.model.LicenseFields
+import java.io.IOException
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+
+sealed interface ParseResult {
+  data class Success(
+    val fields: LicenseFields,
+    val sourceType: String,
+    val rawContent: String,
+  ) : ParseResult
+
+  data class FetchError(
+    val message: String,
+    val rawContent: String,
+  ) : ParseResult
+
+  data class EmptyFields(
+    val rawContent: String,
+  ) : ParseResult
+}
+
+/**
+ * Parses license QR payloads prioritizing JSON objects and HTTP/HTTPS links.
+ */
+class LicenseFieldParser(
+  private val httpClient: OkHttpClient = defaultHttpClient(),
+) {
+
+  suspend fun parseQrContent(rawContent: String): ParseResult {
+    val trimmed = rawContent.trim()
+    if (trimmed.isEmpty()) {
+      return ParseResult.EmptyFields(rawContent)
+    }
+
+    // 1. Prioritize JSON payload
+    val jsonFields = extractFromJsonText(trimmed)
+    if (jsonFields.hasAnyField) {
+      return ParseResult.Success(
+        fields = jsonFields,
+        sourceType = "JSON",
+        rawContent = trimmed,
+      )
+    }
+
+    // 2. Prioritize HTTP / HTTPS link payload
+    if (isHttpUrl(trimmed)) {
+      val queryFields = extractFromUrlQuery(trimmed)
+      val fetchResult = fetchUrlBody(trimmed)
+      return fetchResult.fold(
+        onSuccess = { body ->
+          val bodyFields = extractFromResponseBody(body)
+          val merged = bodyFields.mergeMissingFrom(queryFields)
+          if (merged.hasAnyField) {
+            ParseResult.Success(
+              fields = merged,
+              sourceType = "HTTP链接",
+              rawContent = trimmed,
+            )
+          } else {
+            ParseResult.EmptyFields(trimmed)
+          }
+        },
+        onFailure = { error ->
+          if (queryFields.hasAnyField) {
+            ParseResult.Success(
+              fields = queryFields,
+              sourceType = "链接参数",
+              rawContent = trimmed,
+            )
+          } else {
+            ParseResult.FetchError(
+              message = error.message ?: "网络请求失败",
+              rawContent = trimmed,
+            )
+          }
+        },
+      )
+    }
+
+    // 3. Plain key-value text fallback (e.g., 企业名称：xxx)
+    val plainFields = extractFromPlainText(trimmed)
+    return if (plainFields.hasAnyField) {
+      ParseResult.Success(
+        fields = plainFields,
+        sourceType = "文本键值对",
+        rawContent = trimmed,
+      )
+    } else {
+      ParseResult.EmptyFields(trimmed)
+    }
+  }
+
+  fun isHttpUrl(value: String): Boolean {
+    return try {
+      val uri = URI(value.trim())
+      val scheme = uri.scheme?.lowercase()
+      (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  internal fun extractFromResponseBody(body: String): LicenseFields {
+    val trimmed = body.trim()
+    if (trimmed.isEmpty()) return LicenseFields()
+
+    val directJson = extractFromJsonText(trimmed)
+    var result = directJson
+
+    if (!result.isAllExtracted) {
+      val embeddedJson = extractFromEmbeddedJsonInHtml(trimmed)
+      result = result.mergeMissingFrom(embeddedJson)
+    }
+
+    if (!result.isAllExtracted) {
+      val htmlTableFields = extractFromHtmlTableAndPairs(trimmed)
+      result = result.mergeMissingFrom(htmlTableFields)
+    }
+
+    if (!result.isAllExtracted) {
+      val plainText = stripHtmlToLines(trimmed)
+      val textFields = extractFromPlainText(plainText)
+      result = result.mergeMissingFrom(textFields)
+    }
+
+    return result
+  }
+
+  internal fun extractFromJsonText(text: String): LicenseFields {
+    val trimmed = text.trim()
+    val candidates = mutableListOf<String>()
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      candidates.add(trimmed)
+    } else if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      candidates.add(trimmed)
+    }
+
+    // Handle JSONP wrapper like callback({...})
+    if (candidates.isEmpty()) {
+      val start = trimmed.indexOf('{')
+      val end = trimmed.lastIndexOf('}')
+      if (start in 0 until end && trimmed.startsWith("callback", ignoreCase = true)) {
+        candidates.add(trimmed.substring(start, end + 1))
+      }
+    }
+
+    var result = LicenseFields()
+    for (candidate in candidates) {
+      try {
+        val parsed =
+          if (candidate.startsWith("{")) {
+            extractFromJsonObject(JSONObject(candidate))
+          } else {
+            extractFromJsonArray(JSONArray(candidate))
+          }
+        result = result.mergeMissingFrom(parsed)
+      } catch (_: Exception) {
+        // Ignore malformed JSON candidate
+      }
+    }
+    return result
+  }
+
+  private fun extractFromJsonObject(obj: JSONObject, depth: Int = 0): LicenseFields {
+    if (depth > 5) return LicenseFields()
+    var fields = LicenseFields()
+
+    val keys = obj.keys()
+    while (keys.hasNext()) {
+      val key = keys.next()
+      val value = obj.opt(key) ?: continue
+      when (value) {
+        is JSONObject -> {
+          fields = fields.mergeMissingFrom(extractFromJsonObject(value, depth + 1))
+        }
+        is JSONArray -> {
+          fields = fields.mergeMissingFrom(extractFromJsonArray(value, depth + 1))
+        }
+        else -> {
+          val strValue = value.toString().trim()
+          if (strValue.isNotEmpty() && strValue != "null") {
+            val mappedType = matchFieldType(key)
+            if (mappedType != null) {
+              fields = fields.withIfBlank(mappedType, strValue)
+            }
+          }
+        }
+      }
+    }
+    return fields
+  }
+
+  private fun extractFromJsonArray(array: JSONArray, depth: Int = 0): LicenseFields {
+    if (depth > 5) return LicenseFields()
+    var fields = LicenseFields()
+    for (i in 0 until array.length()) {
+      val item = array.opt(i)
+      if (item is JSONObject) {
+        fields = fields.mergeMissingFrom(extractFromJsonObject(item, depth + 1))
+      }
+    }
+    return fields
+  }
+
+  private fun extractFromEmbeddedJsonInHtml(html: String): LicenseFields {
+    var result = LicenseFields()
+    val scriptJsonRegex =
+      Regex("""\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}""", setOf(RegexOption.DOT_MATCHES_ALL))
+    for (match in scriptJsonRegex.findAll(html)) {
+      val snippet = match.value
+      if (
+        snippet.contains("企业名称") ||
+          snippet.contains("统一社会信用代码") ||
+          snippet.contains("许可证") ||
+          snippet.contains("creditCode", ignoreCase = true) ||
+          snippet.contains("licenseNo", ignoreCase = true) ||
+          snippet.contains("companyName", ignoreCase = true)
+      ) {
+        result = result.mergeMissingFrom(extractFromJsonText(snippet))
+        if (result.isAllExtracted) break
+      }
+    }
+    return result
+  }
+
+  private fun extractFromHtmlTableAndPairs(html: String): LicenseFields {
+    var result = LicenseFields()
+    val cellPairRegex =
+      Regex(
+        """<(?:th|td|dt|label)[^>]*>(.*?)</(?:th|td|dt|label)>\s*<(?:td|dd|span|div|p)[^>]*>(.*?)</(?:td|dd|span|div|p)>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+      )
+
+    for (match in cellPairRegex.findAll(html)) {
+      val rawKey = cleanInlineHtml(match.groupValues[1])
+      val rawVal = cleanInlineHtml(match.groupValues[2])
+      if (rawKey.isNotEmpty() && rawVal.isNotEmpty()) {
+        val type = matchFieldType(rawKey)
+        if (type != null) {
+          result = result.withIfBlank(type, rawVal)
+        }
+      }
+    }
+    return result
+  }
+
+  internal fun extractFromPlainText(text: String): LicenseFields {
+    var result = LicenseFields()
+    val normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    val lines = normalized.split("\n", ";", "；")
+
+    for (line in lines) {
+      val trimmed = line.trim()
+      if (trimmed.isEmpty()) continue
+      val separatorIdx =
+        listOf('：', ':', '=').map { trimmed.indexOf(it) }.filter { it > 0 }.minOrNull() ?: continue
+      val key = trimmed.substring(0, separatorIdx).trim()
+      val value = trimmed.substring(separatorIdx + 1).trim()
+      if (value.isNotEmpty()) {
+        val type = matchFieldType(key)
+        if (type != null) {
+          result = result.withIfBlank(type, value)
+        }
+      }
+    }
+
+    // Also run targeted regex scan across the full text in case fields are on one line
+    if (!result.isAllExtracted) {
+      val allAliases =
+        listOf(
+          LicenseFieldType.COMPANY_NAME to listOf("企业名称", "公司名称", "单位名称", "商事主体名称"),
+          LicenseFieldType.CREDIT_CODE to listOf("统一社会信用代码", "社会信用代码", "信用代码"),
+          LicenseFieldType.LEGAL_PERSON to listOf("法定代表人", "法人代表"),
+          LicenseFieldType.PERSON_IN_CHARGE to listOf("主要负责人", "负责人"),
+          LicenseFieldType.LICENSE_NO to listOf("许可证编号", "许可证号"),
+          LicenseFieldType.BUSINESS_PLACE to listOf("经营场所", "经营地址", "注册地址", "住所"),
+        )
+      val stopPattern =
+        allAliases.flatMap { it.second }.sortedByDescending { it.length }.joinToString("|")
+      for ((type, labels) in allAliases) {
+        if (result.valueFor(type).isNotBlank()) continue
+        for (label in labels) {
+          val pattern =
+            Regex(
+              """$label\s*[:：=]\s*([^\n\r;；]+?)(?=\s+(?:$stopPattern)\s*[:：=]|[\n\r;；]|$)"""
+            )
+          val value = pattern.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+          if (value.isNotEmpty()) {
+            result = result.withIfBlank(type, value)
+            break
+          }
+        }
+      }
+    }
+
+    return result
+  }
+
+  private fun extractFromUrlQuery(url: String): LicenseFields {
+    return try {
+      val rawQuery = URI(url).rawQuery ?: return LicenseFields()
+      var result = LicenseFields()
+      for (pair in rawQuery.split("&")) {
+        val parts = pair.split("=", limit = 2)
+        if (parts.size == 2) {
+          val key = URLDecoder.decode(parts[0], StandardCharsets.UTF_8.name())
+          val value = URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()).trim()
+          if (value.isNotEmpty()) {
+            val type = matchFieldType(key)
+            if (type != null) {
+              result = result.withIfBlank(type, value)
+            }
+          }
+        }
+      }
+      result
+    } catch (_: Exception) {
+      LicenseFields()
+    }
+  }
+
+  private suspend fun fetchUrlBody(url: String): Result<String> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val request =
+          Request.Builder()
+            .url(url)
+            .header(
+              "User-Agent",
+              "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 LicenseQRScanner/1.0",
+            )
+            .header("Accept", "application/json, text/html, text/plain;q=0.9, */*;q=0.8")
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) {
+            throw IOException("HTTP ${response.code}")
+          }
+          response.body?.string() ?: throw IOException("响应内容为空")
+        }
+      }
+    }
+
+  private fun stripHtmlToLines(html: String): String {
+    val withoutScripts =
+      html
+        .replace(Regex("""<script[^>]*>.*?</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "\n")
+        .replace(Regex("""<style[^>]*>.*?</style>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "\n")
+    val withBreaks =
+      withoutScripts.replace(
+        Regex("""</?(?:br|p|div|tr|li|h[1-6]|dt|dd)[^>]*>""", RegexOption.IGNORE_CASE),
+        "\n",
+      )
+    val stripped = withBreaks.replace(Regex("""<[^>]+>"""), " ")
+    return decodeHtmlEntities(stripped)
+  }
+
+  private fun cleanInlineHtml(fragment: String): String {
+    val stripped = fragment.replace(Regex("""<[^>]+>"""), " ")
+    return decodeHtmlEntities(stripped).replace(Regex("""\s+"""), " ").trim()
+  }
+
+  private fun decodeHtmlEntities(text: String): String =
+    text
+      .replace("&nbsp;", " ")
+      .replace("&amp;", "&")
+      .replace("&lt;", "<")
+      .replace("&gt;", ">")
+      .replace("&quot;", "\"")
+      .replace("&#39;", "'")
+      .replace("&apos;", "'")
+
+  internal fun matchFieldType(rawKey: String): LicenseFieldType? {
+    val normalized =
+      rawKey
+        .replace(Regex("""[\s:：=*_\-()（）]+"""), "")
+        .lowercase()
+
+    if (normalized.isEmpty()) return null
+
+    // Exact / high-priority checks first (avoid confusing 负责人 with 法定代表人)
+    return when {
+      normalized in
+        setOf(
+          "企业名称",
+          "公司名称",
+          "单位名称",
+          "经营者名称",
+          "名称",
+          "商事主体名称",
+          "entname",
+          "companyname",
+          "corpname",
+          "enterprisename",
+          "orgname",
+          "qymc",
+        ) -> LicenseFieldType.COMPANY_NAME
+
+      normalized in
+        setOf(
+          "统一社会信用代码",
+          "社会信用代码",
+          "信用代码",
+          "统一信用代码",
+          "creditcode",
+          "unifiedsocialcreditcode",
+          "uscc",
+          "uniscid",
+          "tyshxydm",
+        ) -> LicenseFieldType.CREDIT_CODE
+
+      normalized in
+        setOf(
+          "法定代表人",
+          "法人代表",
+          "法人姓名",
+          "法人",
+          "legalperson",
+          "legalrep",
+          "legalrepresentative",
+          "lerep",
+          "fddbr",
+        ) -> LicenseFieldType.LEGAL_PERSON
+
+      normalized in
+        setOf(
+          "负责人",
+          "主要负责人",
+          "单位负责人",
+          "安全负责人",
+          "质量负责人",
+          "经营负责人",
+          "personincharge",
+          "principal",
+          "leader",
+          "manager",
+          "chargeperson",
+          "fzr",
+        ) -> LicenseFieldType.PERSON_IN_CHARGE
+
+      normalized in
+        setOf(
+          "许可证编号",
+          "许可证号",
+          "许可编号",
+          "证件编号",
+          "编号",
+          "licenseno",
+          "licensenumber",
+          "permitno",
+          "permitnumber",
+          "certno",
+          "xkzbh",
+        ) -> LicenseFieldType.LICENSE_NO
+
+      normalized in
+        setOf(
+          "经营场所",
+          "经营地址",
+          "场所",
+          "营业场所",
+          "注册地址",
+          "住所",
+          "企业地址",
+          "地址",
+          "businessplace",
+          "businessaddress",
+          "address",
+          "domicile",
+          "dom",
+          "jycs",
+        ) -> LicenseFieldType.BUSINESS_PLACE
+
+      normalized.contains("统一社会信用代码") || normalized.contains("社会信用代码") ->
+        LicenseFieldType.CREDIT_CODE
+      normalized.contains("法定代表人") -> LicenseFieldType.LEGAL_PERSON
+      normalized.contains("负责人") -> LicenseFieldType.PERSON_IN_CHARGE
+      normalized.contains("许可证编号") || normalized.contains("许可证号") ->
+        LicenseFieldType.LICENSE_NO
+      normalized.contains("企业名称") || normalized.contains("公司名称") ->
+        LicenseFieldType.COMPANY_NAME
+      normalized.contains("经营场所") || normalized.contains("经营地址") ->
+        LicenseFieldType.BUSINESS_PLACE
+
+      else -> null
+    }
+  }
+
+  private fun LicenseFields.withIfBlank(type: LicenseFieldType, value: String): LicenseFields =
+    when (type) {
+      LicenseFieldType.COMPANY_NAME -> if (companyName.isBlank()) copy(companyName = value) else this
+      LicenseFieldType.CREDIT_CODE -> if (creditCode.isBlank()) copy(creditCode = value) else this
+      LicenseFieldType.LEGAL_PERSON -> if (legalPerson.isBlank()) copy(legalPerson = value) else this
+      LicenseFieldType.PERSON_IN_CHARGE ->
+        if (personInCharge.isBlank()) copy(personInCharge = value) else this
+      LicenseFieldType.LICENSE_NO -> if (licenseNo.isBlank()) copy(licenseNo = value) else this
+      LicenseFieldType.BUSINESS_PLACE ->
+        if (businessPlace.isBlank()) copy(businessPlace = value) else this
+    }
+
+  companion object {
+    fun defaultHttpClient(): OkHttpClient =
+      OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+  }
+}
