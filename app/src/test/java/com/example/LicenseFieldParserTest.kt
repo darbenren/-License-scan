@@ -158,4 +158,23 @@ class LicenseFieldParserTest {
     assertEquals("JY13301000008888", fields.licenseNo)
     assertEquals("浙江省杭州市西湖区文三路100号", fields.businessPlace)
   }
+
+  @Test
+  fun `producer name maps to company name field`() = runTest {
+    val json =
+      """
+      {
+        "生产者名称": "江苏示例食品有限公司",
+        "统一社会信用代码": "91320100MA12345678",
+        "法定代表人": "赵一",
+        "许可证编号": "SC10132010000123",
+        "经营场所": "江苏省南京市江宁区"
+      }
+      """.trimIndent()
+
+    val result = parser.parseQrContent(json)
+    assertTrue(result is ParseResult.Success)
+    val fields = (result as ParseResult.Success).fields
+    assertEquals("江苏示例食品有限公司", fields.companyName)
+  }
 }

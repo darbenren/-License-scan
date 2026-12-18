@@ -340,7 +340,7 @@ class LicenseFieldParser(
     if (!result.isAllExtracted) {
       val allAliases =
         listOf(
-          LicenseFieldType.COMPANY_NAME to listOf("企业名称", "公司名称", "单位名称", "商事主体名称"),
+          LicenseFieldType.COMPANY_NAME to listOf("企业名称", "生产者名称", "公司名称", "单位名称", "商事主体名称"),
           LicenseFieldType.CREDIT_CODE to listOf("统一社会信用代码", "社会信用代码", "信用代码"),
           LicenseFieldType.LEGAL_PERSON to listOf("法定代表人", "法人代表"),
           LicenseFieldType.PERSON_IN_CHARGE to listOf("主要负责人", "负责人"),
@@ -456,6 +456,8 @@ class LicenseFieldParser(
       normalized in
         setOf(
           "企业名称",
+          "生产者名称",
+          "生产者",
           "公司名称",
           "单位名称",
           "经营者名称",
@@ -465,8 +467,11 @@ class LicenseFieldParser(
           "companyname",
           "corpname",
           "enterprisename",
+          "producername",
+          "manufacturername",
           "orgname",
           "qymc",
+          "sczmc",
         ) -> LicenseFieldType.COMPANY_NAME
 
       normalized in
@@ -550,7 +555,9 @@ class LicenseFieldParser(
       normalized.contains("负责人") -> LicenseFieldType.PERSON_IN_CHARGE
       normalized.contains("许可证编号") || normalized.contains("许可证号") ->
         LicenseFieldType.LICENSE_NO
-      normalized.contains("企业名称") || normalized.contains("公司名称") ->
+      normalized.contains("企业名称") ||
+        normalized.contains("生产者名称") ||
+        normalized.contains("公司名称") ->
         LicenseFieldType.COMPANY_NAME
       normalized.contains("经营场所") || normalized.contains("经营地址") ->
         LicenseFieldType.BUSINESS_PLACE
