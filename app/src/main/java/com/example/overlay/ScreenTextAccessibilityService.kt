@@ -174,7 +174,7 @@ class ScreenTextAccessibilityService : AccessibilityService() {
     var scrollCount = 0
 
     // Scroll only if some fields are still missing and we actually found a scrollable container
-    if (!fields.isAllExtracted || fields.expiryDate.isBlank()) {
+    if (!fields.isAllExtracted || fields.expiryDate.isBlank() || fields.certificateStatus.isBlank()) {
       for (step in 0 until MAX_SCROLL_STEPS) {
         val freshRoots = findExternalWindowRoots()
         val scrollable =
@@ -187,7 +187,10 @@ class ScreenTextAccessibilityService : AccessibilityService() {
         val updated = collectSnapshot()
         fields = fields.mergeMissingFrom(updated)
 
-        if (fields.isAllExtracted && fields.expiryDate.isNotBlank()) {
+        if (fields.isAllExtracted &&
+          fields.expiryDate.isNotBlank() &&
+          fields.certificateStatus.isNotBlank()
+        ) {
           break
         }
         if (uniqueLines.size == lastUniqueCount) {

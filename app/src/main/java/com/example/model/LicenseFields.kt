@@ -22,6 +22,16 @@ sealed interface ExpiryCheckStatus {
   data object Missing : ExpiryCheckStatus
 }
 
+sealed interface CertificateCheckStatus {
+  data class Abnormal(val rawText: String) : CertificateCheckStatus
+
+  data class Normal(val rawText: String) : CertificateCheckStatus
+
+  data class Other(val rawText: String) : CertificateCheckStatus
+
+  data object Missing : CertificateCheckStatus
+}
+
 data class LicenseFieldItem(
   val type: LicenseFieldType,
   val value: String,
@@ -44,6 +54,8 @@ data class LicenseFields(
   val businessPlace: String = "",
   // Checked against system date only; intentionally excluded from orderedItems() and clipboard copy
   val expiryDate: String = "",
+  // Checked for abnormal certificate status only; excluded from orderedItems() and clipboard copy
+  val certificateStatus: String = "",
 ) {
   fun orderedItems(): List<LicenseFieldItem> =
     listOf(
@@ -64,7 +76,7 @@ data class LicenseFields(
     get() = extractedCount > 0
 
   val hasAnyData: Boolean
-    get() = hasAnyField || expiryDate.isNotBlank()
+    get() = hasAnyField || expiryDate.isNotBlank() || certificateStatus.isNotBlank()
 
   fun checkExpiryStatus(today: LocalDate = LocalDate.now()): ExpiryCheckStatus {
     val raw = expiryDate.trim()
@@ -79,6 +91,23 @@ data class LicenseFields(
       ExpiryCheckStatus.Valid(endDate)
     }
   }
+
+  fun checkCertificateStatus(): CertificateCheckStatus {
+    val raw = certificateStatus.trim()
+    if (raw.isEmpty()) return CertificateCheckStatus.Missing
+    val lower = raw.lowercase()
+    if (ABNORMAL_STATUS_KEYWORDS.any { lower.contains(it) }) {
+      return CertificateCheckStatus.Abnormal(raw)
+    }
+    if (NORMAL_STATUS_KEYWORDS.any { lower.contains(it) }) {
+      return CertificateCheckStatus.Normal(raw)
+    }
+    return CertificateCheckStatus.Other(raw)
+  }
+
+  fun hasVerificationAlert(today: LocalDate = LocalDate.now()): Boolean =
+    checkExpiryStatus(today) is ExpiryCheckStatus.Expired ||
+      checkCertificateStatus() is CertificateCheckStatus.Abnormal
 
   fun valueFor(type: LicenseFieldType): String =
     when (type) {
@@ -97,9 +126,60 @@ data class LicenseFields(
       licenseNo = licenseNo.ifBlank { fallback.licenseNo },
       businessPlace = businessPlace.ifBlank { fallback.businessPlace },
       expiryDate = expiryDate.ifBlank { fallback.expiryDate },
+      certificateStatus = certificateStatus.ifBlank { fallback.certificateStatus },
     )
 
   companion object {
+    private val ABNORMAL_STATUS_KEYWORDS =
+      listOf(
+        "注销",
+        "吊销",
+        "撤销",
+        "撤回",
+        "作废",
+        "失效",
+        "无效",
+        "过期",
+        "临期",
+        "即将过期",
+        "冻结",
+        "停业",
+        "停产",
+        "歇业",
+        "暂停",
+        "暂扣",
+        "异常",
+        "非正常",
+        "终止",
+        "清算",
+        "除名",
+        "迁出",
+        "列入",
+        "责令",
+        "expired",
+        "invalid",
+        "revoked",
+        "cancelled",
+        "canceled",
+        "suspended",
+        "abnormal",
+        "terminated",
+        "inactive",
+      )
+
+    private val NORMAL_STATUS_KEYWORDS =
+      listOf(
+        "有效",
+        "正常",
+        "存续",
+        "在业",
+        "在营",
+        "开业",
+        "valid",
+        "active",
+        "normal",
+      )
+
     private val DATE_SEPARATOR_REGEX =
       Regex("""(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?""")
     private val COMPACT_DATE_REGEX = Regex("""(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)""")

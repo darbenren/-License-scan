@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.LicenseFieldParser
 import com.example.data.ParseResult
+import com.example.model.CertificateCheckStatus
 import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldType
 import com.example.model.LicenseFields
@@ -427,5 +428,82 @@ class LicenseFieldParserTest {
       "",
       parser.extractFromLinesAndPairs(missingValueBeforeNextLabel, emptyList()).businessPlace,
     )
+  }
+
+  @Test
+  fun `expiry end date labels beat generic and strictly ignore start date labels`() = runTest {
+    val lines =
+      listOf(
+        "企业名称",
+        "杭州测试食品有限公司",
+        "有效日期起",
+        "2021-01-01",
+        "有效日期至",
+        "2028-12-31",
+      )
+    val parsedLines = parser.extractFromLinesAndPairs(lines, emptyList())
+    assertEquals("2028-12-31", parsedLines.expiryDate)
+
+    val startOnly = listOf("有效日期起", "2021-01-01", "有效期起", "2021-02-01")
+    assertEquals("", parser.extractFromLinesAndPairs(startOnly, emptyList()).expiryDate)
+
+    val inline = "有效日期起：2021年01月01日 有效期至：2029年06月30日"
+    val inlineResult = parser.parseQrContent(inline)
+    assertTrue(inlineResult is ParseResult.Success)
+    assertEquals("2029年06月30日", (inlineResult as ParseResult.Success).fields.expiryDate)
+
+    val json = """{"有效期":"2021-01-01","有效日期起":"2020-01-01","有效日期至":"2027-05-01"}"""
+    val jsonResult = parser.parseQrContent(json)
+    assertTrue(jsonResult is ParseResult.Success)
+    assertEquals("2027-05-01", (jsonResult as ParseResult.Success).fields.expiryDate)
+  }
+
+  @Test
+  fun `registered address acts only as fallback when no primary business place exists`() = runTest {
+    val bothJson =
+      """
+      {
+        "注册地址": "浙江省杭州市注册路1号",
+        "经营场所": "浙江省杭州市实际经营路88号"
+      }
+      """.trimIndent()
+    val bothResult = parser.parseQrContent(bothJson)
+    assertTrue(bothResult is ParseResult.Success)
+    assertEquals(
+      "浙江省杭州市实际经营路88号",
+      (bothResult as ParseResult.Success).fields.businessPlace,
+    )
+
+    val fallbackOnlyJson =
+      """
+      {
+        "住所": "浙江省杭州市住所路99号",
+        "注册地址": "浙江省杭州市注册路1号"
+      }
+      """.trimIndent()
+    val fallbackResult = parser.parseQrContent(fallbackOnlyJson)
+    assertTrue(fallbackResult is ParseResult.Success)
+    assertEquals(
+      "浙江省杭州市注册路1号",
+      (fallbackResult as ParseResult.Success).fields.businessPlace,
+    )
+  }
+
+  @Test
+  fun `certificate status extracts separately and flags abnormal statuses`() = runTest {
+    val normalJson = """{"企业名称":"正常企业","证书状态":"有效"}"""
+    val normalResult = parser.parseQrContent(normalJson)
+    assertTrue(normalResult is ParseResult.Success)
+    val normalFields = (normalResult as ParseResult.Success).fields
+    assertEquals("有效", normalFields.certificateStatus)
+    assertEquals(CertificateCheckStatus.Normal("有效"), normalFields.checkCertificateStatus())
+    assertFalse(normalFields.hasVerificationAlert(LocalDate.of(2026, 12, 18)))
+    assertEquals(5, normalFields.orderedItems().size)
+
+    val abnormalLines = listOf("企业名称", "异常企业", "证书状态", "已注销")
+    val abnormalFields = parser.extractFromLinesAndPairs(abnormalLines, emptyList())
+    assertEquals("已注销", abnormalFields.certificateStatus)
+    assertEquals(CertificateCheckStatus.Abnormal("已注销"), abnormalFields.checkCertificateStatus())
+    assertTrue(abnormalFields.hasVerificationAlert(LocalDate.of(2026, 12, 18)))
   }
 }

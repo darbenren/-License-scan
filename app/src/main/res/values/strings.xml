@@ -26,6 +26,9 @@
     <string name="field_expiry_valid">未过期</string>
     <string name="field_expiry_long_term">长期有效</string>
     <string name="field_expiry_no_copy">仅核验 · 不复制</string>
+    <string name="field_certificate_status">证书状态</string>
+    <string name="field_cert_status_normal">正常</string>
+    <string name="field_cert_status_abnormal">异常</string>
     <string name="field_empty_value">未提取到内容</string>
 
     <string name="label_results_title">识别结果（5项字段）</string>

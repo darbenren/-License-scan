@@ -41,6 +41,7 @@ import com.example.data.ParseResult
 import com.example.data.QrCodeScanner
 import com.example.data.SharedVerificationState
 import com.example.data.WebExtractResult
+import com.example.model.CertificateCheckStatus
 import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldComparator
 import kotlin.math.abs
@@ -819,27 +820,37 @@ class FloatingOverlayService : Service() {
           is ParseResult.Success -> {
             val fields = parseResult.fields
             val isExpired = fields.checkExpiryStatus() is ExpiryCheckStatus.Expired
+            val isCertAbnormal =
+              fields.checkCertificateStatus() is CertificateCheckStatus.Abnormal
+            val hasAlert = isExpired || isCertAbnormal
+            val alertText =
+              when {
+                isExpired && isCertAbnormal -> "有效日期已过期且证书状态异常"
+                isExpired -> "有效日期已过期"
+                isCertAbnormal -> "证书状态异常（${fields.certificateStatus}）"
+                else -> ""
+              }
             LicenseExtractionHub.recordTopExtraction(
               fields = fields,
               rawQr = parseResult.rawContent,
               sourceType = parseResult.sourceType,
-              isExpired = isExpired,
+              isExpired = hasAlert,
             )
             val copyPairs =
               fields.orderedItems().filter { !it.isBlank }.map { it.label to it.value }
-            if (isExpired) {
-              showToast("有效日期已过期！正在复制 ${copyPairs.size} 项字段")
+            if (hasAlert) {
+              showToast("$alertText！正在复制 ${copyPairs.size} 项字段")
             } else if (copyPairs.isNotEmpty()) {
               showToast("已提取，正在自动复制 ${copyPairs.size} 项字段")
             } else {
-              showToast("已提取有效日期（未过期，无需复制）")
+              showToast("已提取核验信息（无需复制）")
             }
             if (copyPairs.isNotEmpty()) {
               LicenseExtractionHub.copyPairsSequentially(this@FloatingOverlayService, copyPairs)
               showToast("已完成 ${copyPairs.size} 项字段自动复制")
             }
             LicenseExtractionHub.setOverlayStatus(
-              if (isExpired) "上按钮：有效日期已过期" else "上按钮：已完成提取复制"
+              if (hasAlert) "上按钮：$alertText" else "上按钮：已完成提取复制"
             )
           }
           is ParseResult.FetchError -> {
@@ -957,26 +968,36 @@ class FloatingOverlayService : Service() {
 
         if (!shouldCompare) {
           val isExpired = bottomFields.checkExpiryStatus() is ExpiryCheckStatus.Expired
+          val isCertAbnormal =
+            bottomFields.checkCertificateStatus() is CertificateCheckStatus.Abnormal
+          val hasAlert = isExpired || isCertAbnormal
+          val alertText =
+            when {
+              isExpired && isCertAbnormal -> "有效日期已过期且证书状态异常"
+              isExpired -> "有效日期已过期"
+              isCertAbnormal -> "证书状态异常（${bottomFields.certificateStatus}）"
+              else -> ""
+            }
           LicenseExtractionHub.recordBottomDirectExtraction(
             fields = bottomFields,
             sourceType = sourceDesc,
-            isExpired = isExpired,
+            isExpired = hasAlert,
           )
           val copyPairs =
             bottomFields.orderedItems().filter { !it.isBlank }.map { it.label to it.value }
-          if (isExpired) {
-            showToast("有效日期已过期！正在复制 ${copyPairs.size} 项字段")
+          if (hasAlert) {
+            showToast("$alertText！正在复制 ${copyPairs.size} 项字段")
           } else if (copyPairs.isNotEmpty()) {
             showToast("已提取，正在自动复制 ${copyPairs.size} 项字段")
           } else {
-            showToast("已提取有效日期（未过期，无需复制）")
+            showToast("已提取核验信息（无需复制）")
           }
           if (copyPairs.isNotEmpty()) {
             LicenseExtractionHub.copyPairsSequentially(this@FloatingOverlayService, copyPairs)
             showToast("已完成 ${copyPairs.size} 项字段自动复制")
           }
           LicenseExtractionHub.setOverlayStatus(
-            if (isExpired) "下按钮直接提取：有效日期已过期" else "下按钮直接提取：已完成复制"
+            if (hasAlert) "下按钮直接提取：$alertText" else "下按钮直接提取：已完成复制"
           )
           return@launch
         }
@@ -994,7 +1015,8 @@ class FloatingOverlayService : Service() {
             LicenseExtractionHub.copyPairsSequentially(this@FloatingOverlayService, copyPairs)
             showToast("已将 ${copyPairs.size} 项不同字段复制到剪贴板")
           } else {
-            showToast("发现有效日期不一致（仅核验不复制）")
+            val labels = comparison.diffs.joinToString("、") { it.label }
+            showToast("发现${labels}不一致（仅核验不复制）")
           }
           LicenseExtractionHub.setOverlayStatus("下按钮：发现 ${comparison.diffs.size} 项不一致")
         }

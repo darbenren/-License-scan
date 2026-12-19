@@ -89,6 +89,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.model.CertificateCheckStatus
 import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldItem
 import com.example.overlay.FloatingOverlayService
@@ -356,6 +357,14 @@ fun MainScreen(
           ExpiryDateCard(
             expiryDate = uiState.fields.expiryDate,
             status = remember(uiState.fields.expiryDate) { uiState.fields.checkExpiryStatus() },
+          )
+
+          CertificateStatusCard(
+            certificateStatus = uiState.fields.certificateStatus,
+            status =
+              remember(uiState.fields.certificateStatus) {
+                uiState.fields.checkCertificateStatus()
+              },
           )
 
           if (uiState.fields.hasAnyField) {
@@ -1089,6 +1098,156 @@ private fun ExpiryDateCard(
               when {
                 isExpired -> MaterialTheme.colorScheme.onError
                 isValidOrLongTerm -> MaterialTheme.colorScheme.onSecondaryContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CertificateStatusCard(
+  certificateStatus: String,
+  status: CertificateCheckStatus,
+) {
+  val isAbnormal = status is CertificateCheckStatus.Abnormal
+  val isNormal = status is CertificateCheckStatus.Normal
+  val valueText =
+    certificateStatus.trim().ifBlank { stringResource(R.string.field_empty_value) }
+
+  val statusLabel =
+    when (status) {
+      is CertificateCheckStatus.Abnormal -> stringResource(R.string.field_cert_status_abnormal)
+      is CertificateCheckStatus.Normal -> stringResource(R.string.field_cert_status_normal)
+      is CertificateCheckStatus.Other,
+      CertificateCheckStatus.Missing -> null
+    }
+
+  Card(
+    modifier = Modifier.fillMaxWidth().testTag("certificate_status_card"),
+    shape = MaterialTheme.shapes.medium,
+    colors =
+      CardDefaults.cardColors(
+        containerColor =
+          if (isAbnormal) MaterialTheme.colorScheme.errorContainer
+          else MaterialTheme.colorScheme.surface
+      ),
+    border =
+      BorderStroke(
+        width = if (isAbnormal) 1.5.dp else 1.dp,
+        color =
+          if (isAbnormal) MaterialTheme.colorScheme.error
+          else MaterialTheme.colorScheme.outlineVariant,
+      ),
+  ) {
+    Row(
+      modifier =
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Surface(
+        shape = CircleShape,
+        color =
+          when {
+            isAbnormal -> MaterialTheme.colorScheme.error
+            isNormal -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.surfaceVariant
+          },
+        modifier = Modifier.size(28.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector =
+              when {
+                isAbnormal -> Icons.Filled.ErrorOutline
+                isNormal -> Icons.Filled.CheckCircle
+                else -> Icons.Outlined.Info
+              },
+            contentDescription = null,
+            tint =
+              when {
+                isAbnormal -> MaterialTheme.colorScheme.onError
+                isNormal -> MaterialTheme.colorScheme.secondary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.width(12.dp))
+
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.field_certificate_status),
+            style = MaterialTheme.typography.labelMedium,
+            color =
+              if (isAbnormal) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+          )
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color =
+              if (isAbnormal) MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+              else MaterialTheme.colorScheme.surfaceVariant,
+          ) {
+            Text(
+              text = stringResource(R.string.field_expiry_no_copy),
+              style = MaterialTheme.typography.labelSmall,
+              color =
+                if (isAbnormal) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
+        Text(
+          text = valueText,
+          style = MaterialTheme.typography.bodyLarge,
+          fontWeight =
+            when {
+              isAbnormal -> FontWeight.Bold
+              certificateStatus.isNotBlank() -> FontWeight.SemiBold
+              else -> FontWeight.Normal
+            },
+          color =
+            when {
+              isAbnormal -> MaterialTheme.colorScheme.error
+              certificateStatus.isBlank() ->
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+              else -> MaterialTheme.colorScheme.onSurface
+            },
+        )
+      }
+
+      if (statusLabel != null) {
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+          shape = RoundedCornerShape(8.dp),
+          color =
+            when {
+              isAbnormal -> MaterialTheme.colorScheme.error
+              isNormal -> MaterialTheme.colorScheme.secondaryContainer
+              else -> MaterialTheme.colorScheme.surfaceVariant
+            },
+          modifier = Modifier.testTag("certificate_status_badge"),
+        ) {
+          Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color =
+              when {
+                isAbnormal -> MaterialTheme.colorScheme.onError
+                isNormal -> MaterialTheme.colorScheme.onSecondaryContainer
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
               },
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

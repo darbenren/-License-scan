@@ -339,12 +339,12 @@ class LicenseScannerViewModel(
 
     when (parseResult) {
       is ParseResult.Success -> {
-        val isExpired = parseResult.fields.checkExpiryStatus() is ExpiryCheckStatus.Expired
+        val hasAlert = parseResult.fields.hasVerificationAlert()
         LicenseExtractionHub.recordTopExtraction(
           fields = parseResult.fields,
           rawQr = parseResult.rawContent,
           sourceType = parseResult.sourceType,
-          isExpired = isExpired,
+          isExpired = hasAlert,
         )
         _uiState.update {
           it.copy(

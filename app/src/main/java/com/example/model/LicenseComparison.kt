@@ -9,7 +9,11 @@ data class FieldDiff(
   val topValue: String,
   val bottomValue: String,
   val isExpiryDate: Boolean = false,
-)
+  val isCertificateStatus: Boolean = false,
+) {
+  val isVerificationOnly: Boolean
+    get() = isExpiryDate || isCertificateStatus
+}
 
 data class LicenseComparisonResult(
   val topFields: LicenseFields,
@@ -21,14 +25,14 @@ data class LicenseComparisonResult(
   val isConsistent: Boolean
     get() = diffs.isEmpty()
 
-  // Expiry date is checked for differences (triggers red flash) but never copied to clipboard
+  // Expiry date and certificate status are checked for differences (triggers red flash) but never copied
   val copyableDiffs: List<FieldDiff>
-    get() = diffs.filter { !it.isExpiryDate && it.bottomValue.isNotBlank() }
+    get() = diffs.filter { !it.isVerificationOnly && it.bottomValue.isNotBlank() }
 }
 
 /**
- * Compares the 5 copyable license fields plus expiryDate between the top-button scan result
- * and the bottom-button DOM/text extraction result.
+ * Compares the 5 copyable license fields plus expiryDate and certificateStatus between
+ * the top-button scan result and the bottom-button DOM/text extraction result.
  */
 object LicenseFieldComparator {
 
@@ -62,6 +66,18 @@ object LicenseFieldComparator {
           topValue = topExpiry,
           bottomValue = bottomExpiry,
           isExpiryDate = true,
+        )
+    }
+
+    val topStatus = top.certificateStatus.trim()
+    val bottomStatus = bottom.certificateStatus.trim()
+    if (bottomStatus.isNotBlank() && normalizeText(topStatus) != normalizeText(bottomStatus)) {
+      diffs +=
+        FieldDiff(
+          label = "证书状态",
+          topValue = topStatus,
+          bottomValue = bottomStatus,
+          isCertificateStatus = true,
         )
     }
 
