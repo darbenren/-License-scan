@@ -493,6 +493,7 @@ class FloatingOverlayService : Service() {
     edgeParams.x = if (onLeft) 0 else (screenWidth - edgeParams.width).coerceAtLeast(0)
     edgeParams.y = savedExpandedY.coerceIn(dp(24), (screenHeight - edgeParams.height - dp(24)).coerceAtLeast(dp(24)))
     updateEdgeTabAppearance(LicenseExtractionHub.state.value)
+    container.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
 
     if (isCapsuleAttached) {
       runCatching { windowManager?.removeView(container) }
@@ -506,7 +507,6 @@ class FloatingOverlayService : Service() {
     } else {
       runCatching { windowManager?.updateViewLayout(edgeTab, edgeParams) }
     }
-    container.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
   }
 
   private fun expandFromEdge() {

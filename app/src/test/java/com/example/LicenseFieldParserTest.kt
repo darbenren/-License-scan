@@ -398,4 +398,34 @@ class LicenseFieldParserTest {
       fields.checkExpiryStatus(LocalDate.of(2026, 12, 18)),
     )
   }
+
+  @Test
+  fun `concatenated domicile business place and main business format extract exact business place`() =
+    runTest {
+      val text =
+        "住所浙江省杭州市西湖区三墩镇申花路796号紫金港国际饭店第【1】层【118】室" +
+          "经营场所浙江省杭州市西湖区三墩镇申花路796号紫金港国际饭店第【1】层【118】室" +
+          "主体业态餐饮服务经营者"
+      val result = parser.parseQrContent(text)
+      assertTrue(result is ParseResult.Success)
+      assertEquals(
+        "浙江省杭州市西湖区三墩镇申花路796号紫金港国际饭店第【1】层【118】室",
+        (result as ParseResult.Success).fields.businessPlace,
+      )
+    }
+
+  @Test
+  fun `duplicate address across domicile and business place never captures 主体业态`() {
+    val address = "浙江省杭州市西湖区三墩镇申花路796号紫金港国际饭店第【1】层【118】室"
+    val withDuplicate =
+      listOf("住所", address, "经营场所", address, "主体业态", "餐饮服务经营者")
+    assertEquals(address, parser.extractFromLinesAndPairs(withDuplicate, emptyList()).businessPlace)
+
+    val missingValueBeforeNextLabel =
+      listOf("住所", address, "经营场所", "主体业态", "餐饮服务经营者")
+    assertEquals(
+      "",
+      parser.extractFromLinesAndPairs(missingValueBeforeNextLabel, emptyList()).businessPlace,
+    )
+  }
 }

@@ -17,7 +17,6 @@ import com.example.data.PhotoStorageHelper
 import com.example.data.QrCodeScanner
 import com.example.data.TempPhotoHandle
 import com.example.data.WebExtractResult
-import android.webkit.WebSettings
 import android.webkit.WebView
 import java.io.File
 import com.example.data.LicenseExtractionHub
@@ -110,10 +109,6 @@ class LicenseScannerViewModel(
   private var scanJob: Job? = null
 
   init {
-    // Warm up Chromium WebView engine in background once so first URL QR scan skips cold start
-    viewModelScope.launch(Dispatchers.IO) {
-      runCatching { WebSettings.getDefaultUserAgent(getApplication()) }
-    }
     // Keep MainScreen synchronized with FloatingOverlayService and ACTION_SEND share intents
     viewModelScope.launch {
       var lastResetNonce = LicenseExtractionHub.state.value.resetNonce

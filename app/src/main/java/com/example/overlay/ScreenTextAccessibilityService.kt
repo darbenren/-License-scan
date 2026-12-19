@@ -139,24 +139,38 @@ class ScreenTextAccessibilityService : AccessibilityService() {
     }
 
     val primaryPkg = initialRoots.firstNotNullOfOrNull { it.packageName?.toString() }.orEmpty()
-    val seenLines = LinkedHashSet<String>()
+    val accumulatedLines = mutableListOf<String>()
+    val uniqueLines = LinkedHashSet<String>()
     val seenPairs = LinkedHashSet<Pair<String, String>>()
 
     fun collectSnapshot(): LicenseFields {
       val roots = findExternalWindowRoots().ifEmpty { initialRoots }
       val visitedCounter = IntArray(1)
+      val snapshotLines = mutableListOf<String>()
+      val snapshotPairs = LinkedHashSet<Pair<String, String>>()
       for (root in roots) {
         runCatching { root.refresh() }
-        collectNodeTree(root, seenLines, seenPairs, depth = 0, visitedCounter = visitedCounter)
+        collectNodeTree(root, snapshotLines, snapshotPairs, depth = 0, visitedCounter = visitedCounter)
       }
-      return fieldParser.extractFromLinesAndPairs(
-        lines = seenLines.toList(),
-        pairs = seenPairs.toList(),
-      )
+      mergeOverlappingLines(accumulatedLines, snapshotLines)
+      uniqueLines.addAll(snapshotLines)
+      seenPairs.addAll(snapshotPairs)
+
+      val snapshotFields =
+        fieldParser.extractFromLinesAndPairs(
+          lines = snapshotLines,
+          pairs = snapshotPairs.toList(),
+        )
+      val combinedFields =
+        fieldParser.extractFromLinesAndPairs(
+          lines = accumulatedLines,
+          pairs = seenPairs.toList(),
+        )
+      return snapshotFields.mergeMissingFrom(combinedFields)
     }
 
     var fields = collectSnapshot()
-    var lastLineCount = seenLines.size
+    var lastUniqueCount = uniqueLines.size
     var scrollCount = 0
 
     // Scroll only if some fields are still missing and we actually found a scrollable container
@@ -171,24 +185,20 @@ class ScreenTextAccessibilityService : AccessibilityService() {
         scrollCount++
         delay(SCROLL_SETTLE_MS)
         val updated = collectSnapshot()
-        if (updated.extractedCount > fields.extractedCount ||
-          (fields.expiryDate.isBlank() && updated.expiryDate.isNotBlank())
-        ) {
-          fields = updated
-        }
+        fields = fields.mergeMissingFrom(updated)
 
         if (fields.isAllExtracted && fields.expiryDate.isNotBlank()) {
           break
         }
-        if (seenLines.size == lastLineCount) {
+        if (uniqueLines.size == lastUniqueCount) {
           break
         }
-        lastLineCount = seenLines.size
+        lastUniqueCount = uniqueLines.size
       }
     }
 
     val preview =
-      seenLines
+      uniqueLines
         .take(12)
         .joinToString(" / ")
         .take(120)
@@ -197,10 +207,72 @@ class ScreenTextAccessibilityService : AccessibilityService() {
       fields = fields,
       scrollSteps = scrollCount,
       hasWindow = true,
-      rawLineCount = seenLines.size,
+      rawLineCount = uniqueLines.size,
       windowPackage = primaryPkg,
       samplePreview = preview,
     )
+  }
+
+  private fun mergeOverlappingLines(
+    accumulated: MutableList<String>,
+    snapshot: List<String>,
+  ) {
+    if (snapshot.isEmpty()) return
+    if (accumulated.isEmpty()) {
+      accumulated.addAll(snapshot)
+      return
+    }
+    if (accumulated == snapshot) return
+
+    val maxOverlap = minOf(accumulated.size, snapshot.size)
+    var overlap = 0
+    for (len in maxOverlap downTo 1) {
+      var matches = true
+      for (i in 0 until len) {
+        if (accumulated[accumulated.size - len + i] != snapshot[i]) {
+          matches = false
+          break
+        }
+      }
+      if (matches) {
+        overlap = len
+        break
+      }
+    }
+    if (overlap > 0) {
+      for (i in overlap until snapshot.size) {
+        accumulated.add(snapshot[i])
+      }
+      return
+    }
+
+    val headerProbeLimit = minOf(12, snapshot.size)
+    var bestMatchStart = -1
+    var bestMatchLen = 0
+    val tailStart = (accumulated.size - 80).coerceAtLeast(0)
+    for (snapStart in 0 until headerProbeLimit) {
+      for (accIdx in tailStart until accumulated.size) {
+        var len = 0
+        while (accIdx + len < accumulated.size &&
+          snapStart + len < snapshot.size &&
+          accumulated[accIdx + len] == snapshot[snapStart + len]
+        ) {
+          len++
+        }
+        if (len >= 2 && len > bestMatchLen && accIdx + len >= accumulated.size - 6) {
+          bestMatchLen = len
+          bestMatchStart = snapStart + len
+        }
+      }
+    }
+    if (bestMatchStart in 0 until snapshot.size) {
+      for (i in bestMatchStart until snapshot.size) {
+        accumulated.add(snapshot[i])
+      }
+      return
+    }
+
+    accumulated.addAll(snapshot)
   }
 
   private fun findExternalWindowRoots(): List<AccessibilityNodeInfo> {
@@ -244,7 +316,7 @@ class ScreenTextAccessibilityService : AccessibilityService() {
 
   private fun collectNodeTree(
     node: AccessibilityNodeInfo?,
-    lines: LinkedHashSet<String>,
+    lines: MutableList<String>,
     pairs: LinkedHashSet<Pair<String, String>>,
     depth: Int,
     visitedCounter: IntArray,

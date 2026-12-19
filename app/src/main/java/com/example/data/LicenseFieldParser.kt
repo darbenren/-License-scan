@@ -406,9 +406,58 @@ class LicenseFieldParser(
               """$label\s*[:：=]?\s*([^\n\r;；]+?)(?=\s+(?:$stopPattern)\s*[:：=]?|[\n\r;；]|$)"""
             )
           val value = pattern.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-          if (value.isNotEmpty() && !isUiNoiseToken(value)) {
+          if (value.isNotEmpty() && !isUiNoiseToken(value) && !isStopOrFieldLabel(value)) {
             result = result.withExpiryIfBlank(value)
             break
+          }
+        }
+      }
+
+      // 4. Fallback for concatenated inline text without colons or spaces
+      //    (e.g. "住所...室经营场所...室主体业态餐饮服务经营者")
+      if (!result.isAllExtracted || result.expiryDate.isBlank()) {
+        val strictAliases =
+          listOf(
+            LicenseFieldType.COMPANY_NAME to
+              listOf("企业名称", "生产者名称", "经营者名称", "公司名称", "单位名称", "商事主体名称"),
+            LicenseFieldType.CREDIT_CODE to listOf("统一社会信用代码", "社会信用代码"),
+            LicenseFieldType.LEGAL_PERSON to listOf("法定代表人", "法人代表", "主要负责人", "执行事务合伙人"),
+            LicenseFieldType.LICENSE_NO to
+              listOf("许可证编号", "许可证号", "许可文件编号", "证书编号", "决定书文号"),
+            LicenseFieldType.BUSINESS_PLACE to
+              listOf("经营场所", "生产地址", "经营地址", "营业场所", "注册地址"),
+          )
+        val compactStopPattern =
+          INLINE_STOP_LABELS
+            .sortedByDescending { it.length }
+            .joinToString("|") { Regex.escape(it) }
+
+        for ((type, labels) in strictAliases) {
+          if (result.valueFor(type).isNotBlank()) continue
+          for (label in labels) {
+            val pattern =
+              Regex(
+                """${Regex.escape(label)}\s*[:：=]?\s*([^\n\r;；]+?)(?=(?:$compactStopPattern)|[\n\r;；]|$)"""
+              )
+            val candidate = pattern.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (candidate.isNotEmpty() && !isUiNoiseToken(candidate) && !isStopOrFieldLabel(candidate)) {
+              result = result.withIfBlank(type, candidate)
+              break
+            }
+          }
+        }
+
+        if (result.expiryDate.isBlank()) {
+          for (label in expiryLabels) {
+            val pattern =
+              Regex(
+                """${Regex.escape(label)}\s*[:：=]?\s*([^\n\r;；]+?)(?=(?:$compactStopPattern)|[\n\r;；]|$)"""
+              )
+            val candidate = pattern.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (candidate.isNotEmpty() && !isUiNoiseToken(candidate) && !isStopOrFieldLabel(candidate)) {
+              result = result.withExpiryIfBlank(candidate)
+              break
+            }
           }
         }
       }
@@ -759,16 +808,25 @@ class LicenseFieldParser(
       val candidate = lines[j].trim()
       if (candidate.isEmpty()) continue
       if (isUiNoiseToken(candidate)) continue
-      val candidateLabel = candidate.trimEnd(':', '：', '=', ' ', '\t')
-      if (matchFieldType(candidateLabel) != null ||
-        isExpiryKey(candidateLabel) ||
-        isBusinessTermKey(candidateLabel)
-      ) {
+      if (isStopOrFieldLabel(candidate)) {
         return null
       }
       return candidate
     }
     return null
+  }
+
+  private fun isStopOrFieldLabel(text: String): Boolean {
+    val compact =
+      text
+        .trimEnd(':', '：', '=', ' ', '\t')
+        .replace(Regex("""[\s:：=*_\-()（）]+"""), "")
+        .lowercase()
+    if (compact.isEmpty()) return false
+    return matchFieldType(compact) != null ||
+      isExpiryKey(compact) ||
+      isBusinessTermKey(compact) ||
+      compact in KNOWN_NON_TARGET_LABELS
   }
 
   private fun isUiNoiseToken(text: String): Boolean {
@@ -786,13 +844,13 @@ class LicenseFieldParser(
 
   private fun LicenseFields.withExpiryIfBlank(value: String): LicenseFields {
     val cleaned = cleanFieldValue(value)
-    if (cleaned.isEmpty()) return this
+    if (cleaned.isEmpty() || isUiNoiseToken(cleaned) || isStopOrFieldLabel(cleaned)) return this
     return if (expiryDate.isBlank()) copy(expiryDate = cleaned) else this
   }
 
   private fun LicenseFields.withIfBlank(type: LicenseFieldType, value: String): LicenseFields {
     val cleaned = cleanFieldValue(value)
-    if (cleaned.isEmpty()) return this
+    if (cleaned.isEmpty() || isUiNoiseToken(cleaned) || isStopOrFieldLabel(cleaned)) return this
     return when (type) {
       LicenseFieldType.COMPANY_NAME -> if (companyName.isBlank()) copy(companyName = cleaned) else this
       LicenseFieldType.CREDIT_CODE -> if (creditCode.isBlank()) copy(creditCode = cleaned) else this
@@ -804,6 +862,103 @@ class LicenseFieldParser(
   }
 
   companion object {
+    private val KNOWN_NON_TARGET_LABELS =
+      setOf(
+        "住所",
+        "主体业态",
+        "经营项目",
+        "食品类别",
+        "食品种类",
+        "许可项目",
+        "许可范围",
+        "日常监督管理机构",
+        "日常监督管理人员",
+        "投诉举报电话",
+        "投诉电话",
+        "发证机关",
+        "发证日期",
+        "签发人",
+        "打印日期",
+        "成立日期",
+        "注册资本",
+        "实缴资本",
+        "核准日期",
+        "登记机关",
+        "登记状态",
+        "企业类型",
+        "组成形式",
+        "经营范围",
+        "变更日期",
+        "营业期限",
+        "经营期限",
+        "备案编号",
+        "备注",
+        "类型",
+        "电子证照",
+      )
+
+    private val INLINE_STOP_LABELS =
+      listOf(
+        "企业名称",
+        "生产者名称",
+        "经营者名称",
+        "公司名称",
+        "单位名称",
+        "商事主体名称",
+        "统一社会信用代码",
+        "社会信用代码",
+        "法定代表人",
+        "法人代表",
+        "主要负责人",
+        "执行事务合伙人",
+        "许可证编号",
+        "许可证号",
+        "许可文件编号",
+        "证书编号",
+        "决定书文号",
+        "经营场所",
+        "生产地址",
+        "经营地址",
+        "营业场所",
+        "注册地址",
+        "有效截止日期",
+        "有效期限",
+        "有效期至",
+        "有效日期",
+        "有效期",
+        "截止日期",
+        "到期日期",
+        "失效日期",
+        "住所",
+        "主体业态",
+        "经营项目",
+        "食品类别",
+        "食品种类",
+        "许可项目",
+        "许可范围",
+        "日常监督管理机构",
+        "日常监督管理人员",
+        "投诉举报电话",
+        "投诉电话",
+        "发证机关",
+        "发证日期",
+        "签发人",
+        "打印日期",
+        "成立日期",
+        "注册资本",
+        "实缴资本",
+        "核准日期",
+        "登记机关",
+        "登记状态",
+        "企业类型",
+        "组成形式",
+        "经营范围",
+        "变更日期",
+        "营业期限",
+        "经营期限",
+        "备案编号",
+      )
+
     private val UI_NOISE_TOKENS =
       setOf(
         "复制",
