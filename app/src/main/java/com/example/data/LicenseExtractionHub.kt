@@ -19,9 +19,16 @@ enum class OverlayFlashTarget {
   BOTTOM,
 }
 
+enum class OverlayFlashKind {
+  ERROR_RED,
+  SUCCESS_GREEN,
+}
+
 data class OverlayFlashEvent(
   val target: OverlayFlashTarget,
   val isErrorRed: Boolean,
+  val kind: OverlayFlashKind =
+    if (isErrorRed) OverlayFlashKind.ERROR_RED else OverlayFlashKind.SUCCESS_GREEN,
   val timestampMs: Long = System.currentTimeMillis(),
 )
 
@@ -36,6 +43,7 @@ data class SharedVerificationState(
   val lastComparison: LicenseComparisonResult? = null,
   val topButtonRedPinned: Boolean = false,
   val bottomButtonRedPinned: Boolean = false,
+  val bottomButtonGreenPinned: Boolean = false,
   val pendingOpenCompareNonce: Long = 0L,
   val pendingSharedText: String? = null,
   val pendingSharedNonce: Long = 0L,
@@ -101,6 +109,7 @@ object LicenseExtractionHub {
         topButtonRedPinned = isExpired,
         lastComparison = null,
         bottomButtonRedPinned = false,
+        bottomButtonGreenPinned = false,
       )
     }
     if (isExpired) {
@@ -119,6 +128,7 @@ object LicenseExtractionHub {
         lastTopSourceType = sourceType,
         lastComparison = null,
         bottomButtonRedPinned = isExpired,
+        bottomButtonGreenPinned = false,
       )
     }
     if (isExpired) {
@@ -132,10 +142,25 @@ object LicenseExtractionHub {
       it.copy(
         lastComparison = result,
         bottomButtonRedPinned = hasDiff,
+        bottomButtonGreenPinned = !hasDiff,
       )
     }
     if (hasDiff) {
-      _flashEvents.tryEmit(OverlayFlashEvent(OverlayFlashTarget.BOTTOM, isErrorRed = true))
+      _flashEvents.tryEmit(
+        OverlayFlashEvent(
+          target = OverlayFlashTarget.BOTTOM,
+          isErrorRed = true,
+          kind = OverlayFlashKind.ERROR_RED,
+        )
+      )
+    } else {
+      _flashEvents.tryEmit(
+        OverlayFlashEvent(
+          target = OverlayFlashTarget.BOTTOM,
+          isErrorRed = false,
+          kind = OverlayFlashKind.SUCCESS_GREEN,
+        )
+      )
     }
   }
 
@@ -144,6 +169,7 @@ object LicenseExtractionHub {
       it.copy(
         lastComparison = null,
         bottomButtonRedPinned = false,
+        bottomButtonGreenPinned = false,
       )
     }
   }
@@ -159,6 +185,7 @@ object LicenseExtractionHub {
         lastComparison = null,
         topButtonRedPinned = false,
         bottomButtonRedPinned = false,
+        bottomButtonGreenPinned = false,
         lastOverlayStatus = null,
         resetNonce = System.currentTimeMillis(),
       )

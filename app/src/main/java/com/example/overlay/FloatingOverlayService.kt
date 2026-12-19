@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -34,9 +35,11 @@ import com.example.R
 import com.example.data.HeadlessWebPageExtractor
 import com.example.data.LicenseExtractionHub
 import com.example.data.LicenseFieldParser
+import com.example.data.OverlayFlashKind
 import com.example.data.OverlayFlashTarget
 import com.example.data.ParseResult
 import com.example.data.QrCodeScanner
+import com.example.data.SharedVerificationState
 import com.example.data.WebExtractResult
 import com.example.model.ExpiryCheckStatus
 import com.example.model.LicenseFieldComparator
@@ -75,13 +78,25 @@ class FloatingOverlayService : Service() {
 
   private var windowManager: WindowManager? = null
   private var overlayRoot: LinearLayout? = null
+  private var edgeTabView: FrameLayout? = null
+  private var edgeTabPill: LinearLayout? = null
+  private var edgeStatusDot: View? = null
+  private var edgeArrowView: TextView? = null
   private var topButton: LinearLayout? = null
   private var middleButton: LinearLayout? = null
   private var bottomButton: LinearLayout? = null
   private var layoutParams: WindowManager.LayoutParams? = null
+  private var edgeLayoutParams: WindowManager.LayoutParams? = null
+
+  private var isHiddenAtEdge = false
+  private var dockedOnLeft = false
+  private var savedExpandedY = 0
+  private var isCapsuleAttached = false
+  private var isEdgeTabAttached = false
 
   private var topFlashJob: Job? = null
   private var bottomFlashJob: Job? = null
+  private var edgeFlashJob: Job? = null
   private var isScanning = false
   private var isComparing = false
 
@@ -176,10 +191,16 @@ class FloatingOverlayService : Service() {
   private fun observeHubEvents() {
     serviceScope.launch {
       LicenseExtractionHub.flashEvents.collect { event ->
-        if (event.isErrorRed) {
-          when (event.target) {
-            OverlayFlashTarget.TOP -> flashButtonRed(topButton, isTop = true)
-            OverlayFlashTarget.BOTTOM -> flashButtonRed(bottomButton, isTop = false)
+        when (event.target) {
+          OverlayFlashTarget.TOP -> {
+            if (event.kind == OverlayFlashKind.ERROR_RED) {
+              flashButton(topButton, isTop = true, kind = OverlayFlashKind.ERROR_RED)
+              if (isHiddenAtEdge) flashEdgePill(OverlayFlashKind.ERROR_RED)
+            }
+          }
+          OverlayFlashTarget.BOTTOM -> {
+            flashButton(bottomButton, isTop = false, kind = event.kind)
+            if (isHiddenAtEdge) flashEdgePill(event.kind)
           }
         }
       }
@@ -192,24 +213,49 @@ class FloatingOverlayService : Service() {
     serviceScope.launch {
       LicenseExtractionHub.state.collectLatest { state ->
         if (topFlashJob?.isActive != true) {
-          topButton?.background =
-            buildButtonDrawable(
-              fillColor = if (state.topButtonRedPinned) COLOR_RED_PINNED else COLOR_TOP_BG,
-              strokeColor = if (state.topButtonRedPinned) COLOR_RED_BRIGHT else Color.TRANSPARENT,
-              strokeWidthDp = if (state.topButtonRedPinned) 2f else 0f,
-            )
+          applyTopButtonState(state)
         }
         if (bottomFlashJob?.isActive != true) {
-          bottomButton?.background =
-            buildButtonDrawable(
-              fillColor = if (state.bottomButtonRedPinned) COLOR_RED_PINNED else COLOR_BOTTOM_BG,
-              strokeColor =
-                if (state.bottomButtonRedPinned) COLOR_RED_BRIGHT else Color.TRANSPARENT,
-              strokeWidthDp = if (state.bottomButtonRedPinned) 2f else 0f,
-            )
+          applyBottomButtonState(state)
+        }
+        if (edgeFlashJob?.isActive != true) {
+          updateEdgeTabAppearance(state)
         }
       }
     }
+  }
+
+  private fun applyTopButtonState(state: SharedVerificationState) {
+    topButton?.background =
+      buildButtonDrawable(
+        fillColor = if (state.topButtonRedPinned) COLOR_RED_PINNED else COLOR_TOP_BG,
+        strokeColor = if (state.topButtonRedPinned) COLOR_RED_BRIGHT else Color.TRANSPARENT,
+        strokeWidthDp = if (state.topButtonRedPinned) 2f else 0f,
+      )
+  }
+
+  private fun applyBottomButtonState(state: SharedVerificationState) {
+    val fill: Int
+    val stroke: Int
+    val strokeWidth: Float
+    when {
+      state.bottomButtonRedPinned -> {
+        fill = COLOR_RED_PINNED
+        stroke = COLOR_RED_BRIGHT
+        strokeWidth = 2f
+      }
+      state.bottomButtonGreenPinned -> {
+        fill = COLOR_GREEN_PINNED
+        stroke = COLOR_GREEN_LIGHT_FLASH
+        strokeWidth = 2f
+      }
+      else -> {
+        fill = COLOR_BOTTOM_BG
+        stroke = Color.TRANSPARENT
+        strokeWidth = 0f
+      }
+    }
+    bottomButton?.background = buildButtonDrawable(fill, stroke, strokeWidth)
   }
 
   private fun showOverlayView() {
@@ -269,6 +315,10 @@ class FloatingOverlayService : Service() {
     container.addView(spacer3)
     container.addView(resetBtn)
 
+    val (screenWidth, _) = getScreenBounds()
+    val estimatedWidth = dp(60)
+    savedExpandedY = dp(220)
+
     val params =
       WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -278,9 +328,24 @@ class FloatingOverlayService : Service() {
           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
         PixelFormat.TRANSLUCENT,
       ).apply {
-        gravity = Gravity.TOP or Gravity.END
-        x = dp(10)
-        y = dp(220)
+        gravity = Gravity.TOP or Gravity.START
+        x = (screenWidth - estimatedWidth - dp(10)).coerceAtLeast(0)
+        y = savedExpandedY
+      }
+
+    val edgeTab = createEdgeTabView()
+    val edgeParams =
+      WindowManager.LayoutParams(
+        dp(28),
+        dp(84),
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+      ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        x = (screenWidth - dp(28)).coerceAtLeast(0)
+        y = savedExpandedY
       }
 
     attachDraggableTouchListener(
@@ -292,18 +357,259 @@ class FloatingOverlayService : Service() {
     attachDraggableTouchListener(container, midBtn, onClick = { onMiddleButtonClick() })
     attachDraggableTouchListener(container, botBtn, onClick = { onBottomButtonClick() })
     attachDraggableTouchListener(container, resetBtn, onClick = { onResetButtonClick() })
+    attachEdgeTabTouchListener(edgeTab)
 
     overlayRoot = container
+    edgeTabView = edgeTab
     topButton = topBtn
     middleButton = midBtn
     bottomButton = botBtn
     layoutParams = params
+    edgeLayoutParams = edgeParams
+    isHiddenAtEdge = false
+    dockedOnLeft = false
 
-    runCatching { windowManager?.addView(container, params) }
+    applyTopButtonState(LicenseExtractionHub.state.value)
+    applyBottomButtonState(LicenseExtractionHub.state.value)
+    updateEdgeTabAppearance(LicenseExtractionHub.state.value)
+
+    runCatching {
+        windowManager?.addView(container, params)
+        isCapsuleAttached = true
+      }
       .onFailure {
         showToast("浮窗创建失败，请检查悬浮窗权限")
         stopSelf()
       }
+  }
+
+  private fun createEdgeTabView(): FrameLayout {
+    val root =
+      FrameLayout(this).apply {
+        contentDescription = getString(R.string.cd_overlay_expand_edge)
+        isClickable = true
+        isFocusable = false
+      }
+
+    val dot =
+      View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(6), dp(6))
+        background = buildButtonDrawable(COLOR_EDGE_DOT_DEFAULT, Color.TRANSPARENT, 0f)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+      }
+    val arrow =
+      TextView(this).apply {
+        text = "‹"
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        includeFontPadding = false
+        gravity = Gravity.CENTER
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+      }
+    val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(1), dp(4)) }
+
+    val pill =
+      LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        layoutParams =
+          FrameLayout.LayoutParams(dp(18), dp(72), Gravity.CENTER_VERTICAL or Gravity.END)
+        elevation = dp(8).toFloat()
+        addView(dot)
+        addView(spacer)
+        addView(arrow)
+      }
+
+    edgeTabPill = pill
+    edgeStatusDot = dot
+    edgeArrowView = arrow
+    root.addView(pill)
+    return root
+  }
+
+  private fun buildEdgePillDrawable(
+    onLeft: Boolean,
+    fillColor: Int,
+    strokeColor: Int,
+  ): GradientDrawable {
+    val r = dp(12).toFloat()
+    val radii =
+      if (onLeft) {
+        floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+      } else {
+        floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+      }
+    return GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadii = radii
+      setColor(fillColor)
+      setStroke(dp(1), strokeColor)
+    }
+  }
+
+  private fun updateEdgeTabAppearance(
+    state: SharedVerificationState,
+    overrideFill: Int? = null,
+    overrideStroke: Int? = null,
+  ) {
+    val pill = edgeTabPill ?: return
+    val lp = pill.layoutParams as? FrameLayout.LayoutParams
+    if (lp != null) {
+      lp.gravity = Gravity.CENTER_VERTICAL or if (dockedOnLeft) Gravity.START else Gravity.END
+      pill.layoutParams = lp
+    }
+    edgeArrowView?.text = if (dockedOnLeft) "›" else "‹"
+
+    val hasRed = state.topButtonRedPinned || state.bottomButtonRedPinned
+    val dotColor =
+      when {
+        hasRed -> COLOR_RED_BRIGHT
+        state.bottomButtonGreenPinned -> COLOR_GREEN_LIGHT_FLASH
+        else -> COLOR_EDGE_DOT_DEFAULT
+      }
+    val strokeColor =
+      overrideStroke
+        ?: when {
+          hasRed -> COLOR_RED_BRIGHT
+          state.bottomButtonGreenPinned -> COLOR_GREEN_LIGHT_FLASH
+          else -> Color.parseColor("#66FFFFFF")
+        }
+    val fillColor = overrideFill ?: Color.parseColor("#D9101B2D")
+    edgeStatusDot?.background = buildButtonDrawable(dotColor, Color.TRANSPARENT, 0f)
+    pill.background = buildEdgePillDrawable(dockedOnLeft, fillColor, strokeColor)
+  }
+
+  private fun hideAtEdge(onLeft: Boolean) {
+    val container = overlayRoot ?: return
+    val edgeTab = edgeTabView ?: return
+    val capsuleParams = layoutParams ?: return
+    val edgeParams = edgeLayoutParams ?: return
+    val (screenWidth, screenHeight) = getScreenBounds()
+
+    dockedOnLeft = onLeft
+    savedExpandedY = capsuleParams.y
+    isHiddenAtEdge = true
+
+    edgeParams.x = if (onLeft) 0 else (screenWidth - edgeParams.width).coerceAtLeast(0)
+    edgeParams.y = savedExpandedY.coerceIn(dp(24), (screenHeight - edgeParams.height - dp(24)).coerceAtLeast(dp(24)))
+    updateEdgeTabAppearance(LicenseExtractionHub.state.value)
+
+    if (isCapsuleAttached) {
+      runCatching { windowManager?.removeView(container) }
+      isCapsuleAttached = false
+    }
+    if (!isEdgeTabAttached) {
+      runCatching {
+        windowManager?.addView(edgeTab, edgeParams)
+        isEdgeTabAttached = true
+      }
+    } else {
+      runCatching { windowManager?.updateViewLayout(edgeTab, edgeParams) }
+    }
+    container.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+  }
+
+  private fun expandFromEdge() {
+    val container = overlayRoot ?: return
+    val edgeTab = edgeTabView ?: return
+    val capsuleParams = layoutParams ?: return
+    val edgeParams = edgeLayoutParams ?: return
+    val (screenWidth, screenHeight) = getScreenBounds()
+
+    val capsuleWidth = container.width.takeIf { it > 0 } ?: dp(60)
+    val capsuleHeight = container.height.takeIf { it > 0 } ?: dp(228)
+
+    isHiddenAtEdge = false
+    capsuleParams.x =
+      if (dockedOnLeft) dp(10)
+      else (screenWidth - capsuleWidth - dp(10)).coerceAtLeast(0)
+    capsuleParams.y =
+      edgeParams.y.coerceIn(dp(24), (screenHeight - capsuleHeight - dp(24)).coerceAtLeast(dp(24)))
+
+    if (isEdgeTabAttached) {
+      runCatching { windowManager?.removeView(edgeTab) }
+      isEdgeTabAttached = false
+    }
+    if (!isCapsuleAttached) {
+      runCatching {
+        windowManager?.addView(container, capsuleParams)
+        isCapsuleAttached = true
+      }
+    } else {
+      runCatching { windowManager?.updateViewLayout(container, capsuleParams) }
+    }
+    applyTopButtonState(LicenseExtractionHub.state.value)
+    applyBottomButtonState(LicenseExtractionHub.state.value)
+  }
+
+  private fun attachEdgeTabTouchListener(edgeTab: View) {
+    val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+    var downX = 0f
+    var downY = 0f
+    var startParamY = 0
+    var dragging = false
+
+    edgeTab.setOnTouchListener { view, event ->
+      val params = edgeLayoutParams ?: return@setOnTouchListener false
+      val (_, screenHeight) = getScreenBounds()
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          downX = event.rawX
+          downY = event.rawY
+          startParamY = params.y
+          dragging = false
+          view.alpha = 0.85f
+          true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          val dx = event.rawX - downX
+          val dy = event.rawY - downY
+          if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+            dragging = true
+          }
+          if (dragging) {
+            val pulledInward =
+              if (dockedOnLeft) dx > dp(48) else dx < -dp(48)
+            if (pulledInward) {
+              view.alpha = 1f
+              expandFromEdge()
+              return@setOnTouchListener true
+            }
+            val maxY = (screenHeight - params.height - dp(24)).coerceAtLeast(dp(24))
+            params.y = (startParamY + dy.toInt()).coerceIn(dp(24), maxY)
+            savedExpandedY = params.y
+            runCatching { windowManager?.updateViewLayout(view, params) }
+          }
+          true
+        }
+        MotionEvent.ACTION_UP -> {
+          view.alpha = 1f
+          if (!dragging) {
+            view.performClick()
+            expandFromEdge()
+          }
+          true
+        }
+        MotionEvent.ACTION_CANCEL -> {
+          view.alpha = 1f
+          true
+        }
+        else -> false
+      }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun getScreenBounds(): Pair<Int, Int> {
+    val wm = windowManager ?: return resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val bounds = wm.currentWindowMetrics.bounds
+      bounds.width() to bounds.height()
+    } else {
+      val metrics = android.util.DisplayMetrics()
+      wm.defaultDisplay.getRealMetrics(metrics)
+      metrics.widthPixels to metrics.heightPixels
+    }
   }
 
   private fun createCapsuleButton(
@@ -401,9 +707,14 @@ class FloatingOverlayService : Service() {
             mainHandler.removeCallbacks(longPressRunnable)
           }
           if (dragging && !longPressTriggered) {
-            // Gravity is END|TOP so moving finger right decreases x offset
-            params.x = (startParamX - dx.toInt()).coerceAtLeast(0)
-            params.y = (startParamY + dy.toInt()).coerceAtLeast(dp(24))
+            val (screenWidth, screenHeight) = getScreenBounds()
+            val viewWidth = root.width.takeIf { it > 0 } ?: dp(60)
+            val viewHeight = root.height.takeIf { it > 0 } ?: dp(228)
+            val minX = -dp(20)
+            val maxX = (screenWidth - viewWidth + dp(20)).coerceAtLeast(minX)
+            val maxY = (screenHeight - viewHeight - dp(24)).coerceAtLeast(dp(24))
+            params.x = (startParamX + dx.toInt()).coerceIn(minX, maxX)
+            params.y = (startParamY + dy.toInt()).coerceIn(dp(24), maxY)
             runCatching { windowManager?.updateViewLayout(root, params) }
           }
           true
@@ -414,6 +725,14 @@ class FloatingOverlayService : Service() {
           if (!dragging && !longPressTriggered) {
             view.performClick()
             onClick()
+          } else if (dragging && !longPressTriggered) {
+            val (screenWidth, _) = getScreenBounds()
+            val viewWidth = root.width.takeIf { it > 0 } ?: dp(60)
+            val edgeSnapThreshold = dp(16)
+            when {
+              params.x <= edgeSnapThreshold -> hideAtEdge(onLeft = true)
+              params.x + viewWidth >= screenWidth - edgeSnapThreshold -> hideAtEdge(onLeft = false)
+            }
           }
           true
         }
@@ -691,37 +1010,64 @@ class FloatingOverlayService : Service() {
   private fun onResetButtonClick() {
     topFlashJob?.cancel()
     bottomFlashJob?.cancel()
+    edgeFlashJob?.cancel()
     topButton?.background = buildButtonDrawable(COLOR_TOP_BG, Color.TRANSPARENT, 0f)
     bottomButton?.background = buildButtonDrawable(COLOR_BOTTOM_BG, Color.TRANSPARENT, 0f)
     LicenseExtractionHub.resetVerificationState()
+    updateEdgeTabAppearance(LicenseExtractionHub.state.value)
     showToast("已清除上下按钮状态")
   }
 
-  private fun flashButtonRed(button: LinearLayout?, isTop: Boolean) {
+  private fun flashButton(button: LinearLayout?, isTop: Boolean, kind: OverlayFlashKind) {
     val target = button ?: return
     val currentJob = if (isTop) topFlashJob else bottomFlashJob
     currentJob?.cancel()
 
     val baseFill = if (isTop) COLOR_TOP_BG else COLOR_BOTTOM_BG
+    val flashFill =
+      if (kind == OverlayFlashKind.SUCCESS_GREEN) COLOR_GREEN_LIGHT_FLASH else COLOR_RED_BRIGHT
+    val flashStroke =
+      if (kind == OverlayFlashKind.SUCCESS_GREEN) COLOR_GREEN_LIGHT_STROKE else Color.WHITE
+
     val job =
       serviceScope.launch {
         repeat(4) {
-          target.background = buildButtonDrawable(COLOR_RED_BRIGHT, Color.WHITE, 2f)
+          target.background = buildButtonDrawable(flashFill, flashStroke, 2f)
           delay(200)
-          target.background = buildButtonDrawable(baseFill, COLOR_RED_BRIGHT, 2f)
+          target.background = buildButtonDrawable(baseFill, flashFill, 2f)
           delay(180)
         }
         val state = LicenseExtractionHub.state.value
-        val pinned = if (isTop) state.topButtonRedPinned else state.bottomButtonRedPinned
-        target.background =
-          buildButtonDrawable(
-            fillColor = if (pinned) COLOR_RED_PINNED else baseFill,
-            strokeColor = if (pinned) COLOR_RED_BRIGHT else Color.TRANSPARENT,
-            strokeWidthDp = if (pinned) 2f else 0f,
-          )
+        if (isTop) {
+          applyTopButtonState(state)
+        } else {
+          applyBottomButtonState(state)
+        }
       }
 
     if (isTop) topFlashJob = job else bottomFlashJob = job
+  }
+
+  private fun flashEdgePill(kind: OverlayFlashKind) {
+    edgeFlashJob?.cancel()
+    val flashFill =
+      if (kind == OverlayFlashKind.SUCCESS_GREEN) COLOR_GREEN_LIGHT_FLASH else COLOR_RED_BRIGHT
+    val flashStroke =
+      if (kind == OverlayFlashKind.SUCCESS_GREEN) COLOR_GREEN_LIGHT_STROKE else Color.WHITE
+    edgeFlashJob =
+      serviceScope.launch {
+        repeat(4) {
+          updateEdgeTabAppearance(
+            state = LicenseExtractionHub.state.value,
+            overrideFill = flashFill,
+            overrideStroke = flashStroke,
+          )
+          delay(200)
+          updateEdgeTabAppearance(LicenseExtractionHub.state.value)
+          delay(180)
+        }
+        updateEdgeTabAppearance(LicenseExtractionHub.state.value)
+      }
   }
 
   private fun showToast(message: String) {
@@ -743,9 +1089,21 @@ class FloatingOverlayService : Service() {
     mainHandler.removeCallbacksAndMessages(null)
     topFlashJob?.cancel()
     bottomFlashJob?.cancel()
+    edgeFlashJob?.cancel()
     serviceScope.cancel()
-    overlayRoot?.let { runCatching { windowManager?.removeView(it) } }
+    if (isCapsuleAttached) {
+      overlayRoot?.let { runCatching { windowManager?.removeView(it) } }
+      isCapsuleAttached = false
+    }
+    if (isEdgeTabAttached) {
+      edgeTabView?.let { runCatching { windowManager?.removeView(it) } }
+      isEdgeTabAttached = false
+    }
     overlayRoot = null
+    edgeTabView = null
+    edgeTabPill = null
+    edgeStatusDot = null
+    edgeArrowView = null
     qrCodeScanner.close()
     LicenseExtractionHub.setOverlayRunning(false)
   }
@@ -763,6 +1121,10 @@ class FloatingOverlayService : Service() {
     private val COLOR_RESET_BG = Color.parseColor("#455A64")
     private val COLOR_RED_BRIGHT = Color.parseColor("#FF1744")
     private val COLOR_RED_PINNED = Color.parseColor("#C62828")
+    private val COLOR_GREEN_LIGHT_FLASH = Color.parseColor("#81C784")
+    private val COLOR_GREEN_LIGHT_STROKE = Color.parseColor("#E8F5E9")
+    private val COLOR_GREEN_PINNED = Color.parseColor("#388E3C")
+    private val COLOR_EDGE_DOT_DEFAULT = Color.parseColor("#B3FFFFFF")
 
     fun start(context: Context) {
       val intent =

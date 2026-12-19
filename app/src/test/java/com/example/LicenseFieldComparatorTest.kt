@@ -110,6 +110,34 @@ class LicenseFieldComparatorTest {
     assertEquals(null, after.lastOverlayStatus)
     assertFalse(after.topButtonRedPinned)
     assertFalse(after.bottomButtonRedPinned)
+    assertFalse(after.bottomButtonGreenPinned)
     assertTrue(after.resetNonce > 0L)
+  }
+
+  @Test
+  fun `consistent comparison sets bottomButtonGreenPinned and clears red flag`() {
+    val fields = LicenseFields(companyName = "示例企业", creditCode = "91110108MA01234567")
+    LicenseExtractionHub.recordTopExtraction(
+      fields = fields,
+      rawQr = "https://example.com",
+      sourceType = "单次扫图提取",
+      isExpired = false,
+    )
+
+    LicenseExtractionHub.recordComparison(LicenseFieldComparator.compare(fields, fields))
+    val consistentState = LicenseExtractionHub.state.value
+    assertTrue(consistentState.bottomButtonGreenPinned)
+    assertFalse(consistentState.bottomButtonRedPinned)
+
+    LicenseExtractionHub.recordComparison(
+      LicenseFieldComparator.compare(fields, LicenseFields(companyName = "不同企业"))
+    )
+    val diffState = LicenseExtractionHub.state.value
+    assertFalse(diffState.bottomButtonGreenPinned)
+    assertTrue(diffState.bottomButtonRedPinned)
+
+    LicenseExtractionHub.resetVerificationState()
+    assertFalse(LicenseExtractionHub.state.value.bottomButtonGreenPinned)
+    assertFalse(LicenseExtractionHub.state.value.bottomButtonRedPinned)
   }
 }
