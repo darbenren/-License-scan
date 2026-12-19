@@ -142,15 +142,13 @@ class LicenseFieldComparatorTest {
   }
 
   @Test
-  fun `different certificate status marks inconsistent but excludes status from copyableDiffs`() {
+  fun `different certificate status is ignored during comparison`() {
     val top = LicenseFields(companyName = "示例企业", certificateStatus = "有效")
     val bottom = LicenseFields(companyName = "示例企业", certificateStatus = "注销")
 
     val result = LicenseFieldComparator.compare(top, bottom)
-    assertFalse(result.isConsistent)
-    assertEquals(1, result.diffs.size)
-    assertTrue(result.diffs[0].isCertificateStatus)
-    assertTrue(result.diffs[0].isVerificationOnly)
+    assertTrue(result.isConsistent)
+    assertTrue(result.diffs.isEmpty())
     assertTrue(result.copyableDiffs.isEmpty())
   }
 }

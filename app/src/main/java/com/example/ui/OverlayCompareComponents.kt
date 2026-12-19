@@ -379,7 +379,7 @@ fun ComparisonResultCard(
           ) {
             Text(
               text =
-                if (diff.isVerificationOnly) "${diff.label}（仅核验不复制）"
+                if (diff.isExpiryDate) "${diff.label}（仅核验不复制）"
                 else diff.label,
               style = MaterialTheme.typography.labelMedium,
               fontWeight = FontWeight.Bold,

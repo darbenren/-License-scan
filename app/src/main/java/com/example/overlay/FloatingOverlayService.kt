@@ -1015,8 +1015,7 @@ class FloatingOverlayService : Service() {
             LicenseExtractionHub.copyPairsSequentially(this@FloatingOverlayService, copyPairs)
             showToast("已将 ${copyPairs.size} 项不同字段复制到剪贴板")
           } else {
-            val labels = comparison.diffs.joinToString("、") { it.label }
-            showToast("发现${labels}不一致（仅核验不复制）")
+            showToast("发现有效日期不一致（仅核验不复制）")
           }
           LicenseExtractionHub.setOverlayStatus("下按钮：发现 ${comparison.diffs.size} 项不一致")
         }
