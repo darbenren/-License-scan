@@ -76,6 +76,7 @@ class FloatingOverlayService : Service() {
   private val fieldParser = LicenseFieldParser()
   private val webPageExtractor = HeadlessWebPageExtractor(fieldParser)
   private val qrCodeScanner = QrCodeScanner()
+  private val legacyCaptureHelper by lazy { LegacyOneShotCaptureHelper(this) }
 
   private var windowManager: WindowManager? = null
   private var overlayRoot: LinearLayout? = null
@@ -123,26 +124,62 @@ class FloatingOverlayService : Service() {
           return START_NOT_STICKY
         }
 
-        startOverlayForeground()
+        startOverlayForeground(includeMediaProjection = false)
         if (overlayRoot == null) {
           showOverlayView()
         }
         LicenseExtractionHub.setOverlayRunning(true)
       }
+      ACTION_PROJECTION_GRANTED -> {
+        if (!Settings.canDrawOverlays(this)) {
+          stopSelf()
+          return START_NOT_STICKY
+        }
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        @Suppress("DEPRECATION")
+        val data =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+          } else {
+            intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+          }
+        if (data != null) {
+          startOverlayForeground(includeMediaProjection = Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+          if (overlayRoot == null) {
+            showOverlayView()
+          }
+          LicenseExtractionHub.setOverlayRunning(true)
+          if (legacyCaptureHelper.initSession(resultCode, data)) {
+            captureAndScanLegacy()
+          } else {
+            showToast("截屏授权初始化失败，请重试")
+          }
+        }
+      }
     }
     return START_NOT_STICKY
   }
 
-  private fun startOverlayForeground() {
+  private fun startOverlayForeground(includeMediaProjection: Boolean) {
     val notification = buildNotification()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    when {
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
+      }
+      includeMediaProjection && Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+        )
+      }
+      else -> {
+        startForeground(NOTIFICATION_ID, notification)
+      }
     }
   }
 
@@ -750,6 +787,17 @@ class FloatingOverlayService : Service() {
   private fun onTopButtonClick() {
     if (isScanning) return
 
+    // Android 10 (API 29): use session-reusable one-shot MediaProjection capture (zero standby drain)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+      if (legacyCaptureHelper.isReady) {
+        captureAndScanLegacy()
+      } else {
+        showToast("首次扫图需授权 1 次屏幕截取，浮窗运行期间无需重复授权")
+        MediaProjectionPermissionActivity.launch(this)
+      }
+      return
+    }
+
     val service = ScreenTextAccessibilityService.getInstance()
     if (service == null) {
       showToast("请先开启“证照扫码”无障碍服务（单次扫图无需录屏），或长按上按钮开摄像头")
@@ -793,6 +841,50 @@ class FloatingOverlayService : Service() {
             handleScannedQrPayload(qrContent, sourceLabel = "单次扫图提取")
           }
         }
+      } finally {
+        overlayRoot?.visibility = View.VISIBLE
+        isScanning = false
+      }
+    }
+  }
+
+  private fun captureAndScanLegacy() {
+    if (isScanning) return
+    isScanning = true
+    LicenseExtractionHub.setOverlayStatus("正在单次截取当前图片识别二维码…")
+    serviceScope.launch {
+      try {
+        overlayRoot?.visibility = View.INVISIBLE
+        delay(180)
+        val bitmap = legacyCaptureHelper.captureOneFrame(windowManager)
+        overlayRoot?.visibility = View.VISIBLE
+
+        if (bitmap == null) {
+          val msg =
+            if (!legacyCaptureHelper.isReady) {
+              "截屏授权已失效，请再点一次上按钮重新授权"
+            } else {
+              "未获取到屏幕画面，请重试或长按上按钮开摄像头"
+            }
+          showToast(msg)
+          LicenseExtractionHub.setOverlayStatus(msg)
+          return@launch
+        }
+
+        val qrContent =
+          try {
+            qrCodeScanner.scanBitmap(bitmap)
+          } finally {
+            bitmap.recycle()
+          }
+
+        if (qrContent.isNullOrBlank()) {
+          showToast("二维码识别失败")
+          LicenseExtractionHub.setOverlayStatus("二维码识别失败")
+          return@launch
+        }
+
+        handleScannedQrPayload(qrContent, sourceLabel = "单次扫图提取")
       } finally {
         overlayRoot?.visibility = View.VISIBLE
         isScanning = false
@@ -1125,6 +1217,7 @@ class FloatingOverlayService : Service() {
     edgeTabPill = null
     edgeStatusDot = null
     edgeArrowView = null
+    legacyCaptureHelper.releaseAll()
     qrCodeScanner.close()
     LicenseExtractionHub.setOverlayRunning(false)
   }
@@ -1132,6 +1225,9 @@ class FloatingOverlayService : Service() {
   companion object {
     const val ACTION_START = "com.example.overlay.ACTION_START"
     const val ACTION_STOP = "com.example.overlay.ACTION_STOP"
+    const val ACTION_PROJECTION_GRANTED = "com.example.overlay.ACTION_PROJECTION_GRANTED"
+    private const val EXTRA_RESULT_CODE = "extra_projection_result_code"
+    private const val EXTRA_PROJECTION_DATA = "extra_projection_data"
 
     private const val CHANNEL_ID = "license_qr_overlay_channel"
     private const val NOTIFICATION_ID = 10042
@@ -1151,6 +1247,16 @@ class FloatingOverlayService : Service() {
       val intent =
         Intent(context, FloatingOverlayService::class.java).apply {
           action = ACTION_START
+        }
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun deliverMediaProjectionPermission(context: Context, resultCode: Int, data: Intent) {
+      val intent =
+        Intent(context, FloatingOverlayService::class.java).apply {
+          action = ACTION_PROJECTION_GRANTED
+          putExtra(EXTRA_RESULT_CODE, resultCode)
+          putExtra(EXTRA_PROJECTION_DATA, data)
         }
       ContextCompat.startForegroundService(context, intent)
     }
